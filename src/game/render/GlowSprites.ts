@@ -23,48 +23,48 @@ interface GlowPaletteSpec {
 
 const GLOW_PALETTE: Record<GlowColorKey, GlowPaletteSpec> = {
   cyan: {
-    core: 'rgba(225, 255, 255, 1)',
-    mid: 'rgba(0, 245, 255, 0.72)',
+    core: 'rgba(225, 255, 255, 0.88)',
+    mid: 'rgba(0, 245, 255, 0.52)',
     outer: 'rgba(0, 140, 255, 0)',
   },
   magenta: {
-    core: 'rgba(255, 230, 250, 1)',
-    mid: 'rgba(255, 42, 164, 0.76)',
+    core: 'rgba(255, 230, 250, 0.88)',
+    mid: 'rgba(255, 42, 164, 0.54)',
     outer: 'rgba(190, 0, 130, 0)',
   },
   gold: {
-    core: 'rgba(255, 252, 220, 1)',
-    mid: 'rgba(255, 204, 41, 0.78)',
+    core: 'rgba(255, 252, 220, 0.88)',
+    mid: 'rgba(255, 204, 41, 0.56)',
     outer: 'rgba(255, 120, 0, 0)',
   },
   purple: {
-    core: 'rgba(242, 224, 255, 1)',
-    mid: 'rgba(178, 75, 255, 0.76)',
+    core: 'rgba(242, 224, 255, 0.86)',
+    mid: 'rgba(178, 75, 255, 0.52)',
     outer: 'rgba(92, 0, 210, 0)',
   },
   green: {
-    core: 'rgba(225, 255, 234, 1)',
-    mid: 'rgba(44, 255, 136, 0.75)',
+    core: 'rgba(225, 255, 234, 0.86)',
+    mid: 'rgba(44, 255, 136, 0.52)',
     outer: 'rgba(0, 168, 84, 0)',
   },
   orange: {
-    core: 'rgba(255, 240, 215, 1)',
-    mid: 'rgba(255, 118, 34, 0.78)',
+    core: 'rgba(255, 240, 215, 0.88)',
+    mid: 'rgba(255, 118, 34, 0.54)',
     outer: 'rgba(220, 35, 0, 0)',
   },
   ice: {
-    core: 'rgba(240, 252, 255, 1)',
-    mid: 'rgba(105, 220, 255, 0.75)',
+    core: 'rgba(240, 252, 255, 0.86)',
+    mid: 'rgba(105, 220, 255, 0.50)',
     outer: 'rgba(30, 110, 230, 0)',
   },
   white: {
-    core: 'rgba(255, 255, 255, 1)',
-    mid: 'rgba(230, 245, 255, 0.65)',
+    core: 'rgba(255, 255, 255, 0.85)',
+    mid: 'rgba(230, 245, 255, 0.42)',
     outer: 'rgba(180, 220, 255, 0)',
   },
   red: {
-    core: 'rgba(255, 228, 228, 1)',
-    mid: 'rgba(255, 45, 72, 0.8)',
+    core: 'rgba(255, 228, 228, 0.92)',
+    mid: 'rgba(255, 45, 72, 0.62)',
     outer: 'rgba(180, 0, 28, 0)',
   },
 };
@@ -103,13 +103,13 @@ export class GlowSprites {
       const half = size / 2;
       const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
       if (softHalo) {
-        grad.addColorStop(0, spec.mid);
-        grad.addColorStop(0.45, spec.mid.replace(/0\.\d+\)/, '0.26)'));
+        grad.addColorStop(0, spec.mid.replace(/0\.\d+\)/, '0.42)'));
+        grad.addColorStop(0.42, spec.mid.replace(/0\.\d+\)/, '0.14)'));
         grad.addColorStop(1, spec.outer);
       } else {
         grad.addColorStop(0, spec.core);
-        grad.addColorStop(0.24, spec.mid);
-        grad.addColorStop(0.58, spec.mid.replace(/0\.\d+\)/, '0.22)'));
+        grad.addColorStop(0.2, spec.mid);
+        grad.addColorStop(0.46, spec.mid.replace(/0\.\d+\)/, '0.14)'));
         grad.addColorStop(1, spec.outer);
       }
 

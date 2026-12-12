@@ -14,7 +14,8 @@ import { SeededRng } from './core/Rng';
 import { SpatialHash } from './core/SpatialHash';
 import { SynthAudio } from './audio/SynthAudio';
 import { GameFeel } from './juice/GameFeel';
-import { NeonRenderer } from './render/NeonRenderer';
+import { NeonRenderer, type VfxMode } from './render/NeonRenderer';
+export type { VfxMode };
 import { InputController } from './systems/InputController';
 import {
   computeGearStats,
@@ -120,6 +121,31 @@ export interface EngineDebugStats {
 
 const MAX_WEAPONS = 6;
 const MAX_PASSIVES = 6;
+const VFX_MODE_STORAGE_KEY = 'neon_reaper_vfx_mode';
+
+function readStoredVfxMode(): VfxMode {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(VFX_MODE_STORAGE_KEY);
+      if (saved === 'clear' || saved === 'vivid' || saved === 'minimal') {
+        return saved;
+      }
+    }
+  } catch {
+    // ignore storage errors in private mode or headless Node
+  }
+  return 'clear';
+}
+
+function writeStoredVfxMode(mode: VfxMode): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(VFX_MODE_STORAGE_KEY, mode);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export class GameEngine {
   public readonly audio: SynthAudio;
@@ -202,9 +228,12 @@ export class GameEngine {
   private fpsAccum = 0;
   private fpsFrames = 0;
 
-  // Camera
+  // Camera & visual clarity state
   private camX = 0;
   private camY = 0;
+  private vfxMode: VfxMode = readStoredVfxMode();
+  private hasPlayerMoved = false;
+  private moveDistAccum = 0;
 
   constructor(callbacks: GameEngineCallbacks = {}) {
     this.callbacks = callbacks;
@@ -261,7 +290,7 @@ export class GameEngine {
       (p) => {
         p.active = false;
       },
-      180,
+      90,
       MAX_PARTICLES,
     );
 
@@ -282,7 +311,7 @@ export class GameEngine {
       (d) => {
         d.active = false;
       },
-      64,
+      24,
       MAX_DAMAGE_TEXTS,
     );
 
@@ -342,6 +371,27 @@ export class GameEngine {
 
   public toggleMute(): boolean {
     return this.audio.toggleMute();
+  }
+
+  public setVfxMode(mode: VfxMode): void {
+    if (mode !== 'clear' && mode !== 'vivid' && mode !== 'minimal') return;
+    this.vfxMode = mode;
+    writeStoredVfxMode(mode);
+  }
+
+  public getVfxMode(): VfxMode {
+    return this.vfxMode;
+  }
+
+  public cycleVfxMode(): VfxMode {
+    const next: VfxMode =
+      this.vfxMode === 'clear'
+        ? 'vivid'
+        : this.vfxMode === 'vivid'
+          ? 'minimal'
+          : 'clear';
+    this.setVfxMode(next);
+    return next;
   }
 
   public getState(): GameState {
@@ -471,6 +521,8 @@ export class GameEngine {
     this.player.hp = this.stats.maxHp;
     this.camX = 0;
     this.camY = 0;
+    this.hasPlayerMoved = false;
+    this.moveDistAccum = 0;
 
     this.setState('playing');
     this.showBanner(
@@ -738,6 +790,9 @@ export class GameEngine {
       bossTelegraphs: this.bossTelegraphs,
       particles: this.particles,
       damageTexts: this.damageTexts,
+      plasmaFields: this.weaponSystem.plasmaFieldZones,
+      vfxMode: this.vfxMode,
+      showMoveHint: !this.hasPlayerMoved && this.elapsedSec < 6,
       joystick: this.input.getJoystickState(),
       camera: {
         x: this.camX,
@@ -1496,8 +1551,17 @@ export class GameEngine {
       p.facingY = mv.y / len;
     }
 
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
+    const stepX = p.vx * dt;
+    const stepY = p.vy * dt;
+    p.x += stepX;
+    p.y += stepY;
+
+    if (!this.hasPlayerMoved) {
+      this.moveDistAccum += Math.hypot(stepX, stepY);
+      if (this.moveDistAccum > 24 || this.elapsedSec >= 6) {
+        this.hasPlayerMoved = true;
+      }
+    }
 
     // Soft clamp inside arena radius
     const arenaMax = this.stageConfig.arenaRadius - p.radius;
@@ -2177,6 +2241,8 @@ export class GameEngine {
     glow = true,
   ): void {
     if (this.particles.length >= MAX_PARTICLES) return;
+    // Skip minor hit sparks when dense so explosion & crit bursts stay crisp
+    if (this.particles.length >= 90 && size < 3.6) return;
     const pt = this.particlePool.acquire();
     pt.active = true;
     pt.x = x;
@@ -2200,8 +2266,14 @@ export class GameEngine {
     isCrit = false,
     scale = 1,
   ): void {
+    // Under dense combat, suppress minor non-crit normal numbers so CRITS & boss hits stay legible
+    if (this.damageTexts.length >= 18 && !isCrit && scale <= 1.05) {
+      return;
+    }
     if (this.damageTexts.length >= MAX_DAMAGE_TEXTS) {
-      const recycled = this.damageTexts.shift()!;
+      const nonCritIdx = this.damageTexts.findIndex((item) => !item.isCrit);
+      const evictIdx = nonCritIdx >= 0 ? nonCritIdx : 0;
+      const [recycled] = this.damageTexts.splice(evictIdx, 1);
       this.damageTextPool.release(recycled);
     }
     const d = this.damageTextPool.acquire();

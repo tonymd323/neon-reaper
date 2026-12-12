@@ -348,8 +348,13 @@ export interface CombatHost {
   triggerEmpClear(x: number, y: number, radius: number, damage: number): void;
 }
 
-const MAX_DAMAGE_TEXTS = 140;
-const MAX_PARTICLES = 650;
+const MAX_DAMAGE_TEXTS = 36;
+const MAX_PARTICLES = 140;
+const MAX_SHOCKWAVES = 18;
+const MAX_SLASH_ARCS = 10;
+const MAX_LIGHTNING_ARCS = 16;
+const MAX_FRIENDLY_LASERS = 8;
+const MAX_PLASMA_FIELDS = 4;
 
 export class WeaponSystem {
   public weapons = new Map<WeaponId, WeaponRuntimeState>();
@@ -382,7 +387,7 @@ export class WeaponSystem {
   private novaProcCd = 0;
   private lightningProcCd = 0;
   private killShockCd = 0;
-  private plasmaFieldZones: Array<{
+  public plasmaFieldZones: Array<{
     x: number;
     y: number;
     radius: number;
@@ -736,7 +741,7 @@ export class WeaponSystem {
         life: 0.34,
         maxLife: 0.34,
       });
-      this.spawnBurstParticles(host, tx, ty, '#ff8a1e', '#ffe082', 14, 260);
+      this.spawnBurstParticles(host, tx, ty, '#ff8a1e', '#ffe082', 9, 240);
 
       const victims = enemyHash.queryRadius(tx, ty, blastRadius, [], true);
       for (const e of victims) {
@@ -1647,8 +1652,8 @@ export class WeaponSystem {
           p.vx = Math.cos(nextAng) * Math.min(540, speed + dt * 180);
           p.vy = Math.sin(nextAng) * Math.min(540, speed + dt * 180);
         }
-        if (rng.chance(0.45)) {
-          host.spawnParticle(p.x, p.y, -p.vx * 0.15, -p.vy * 0.15, 3.2, '#ff8a1e', 0.22, true);
+        if (rng.chance(0.28)) {
+          host.spawnParticle(p.x, p.y, -p.vx * 0.15, -p.vy * 0.15, 2.8, '#ff8a1e', 0.2, true);
         }
       }
 
@@ -1726,9 +1731,32 @@ export class WeaponSystem {
       }
     }
 
-    // Keep visual effects bounded
-    if (this.shockwaves.length > 60) {
-      this.shockwaves.splice(0, this.shockwaves.length - 60);
+    // Keep visual effects tightly bounded for late-game readability
+    if (this.shockwaves.length > MAX_SHOCKWAVES) {
+      this.shockwaves.splice(0, this.shockwaves.length - MAX_SHOCKWAVES);
+    }
+    if (this.slashArcs.length > MAX_SLASH_ARCS) {
+      this.slashArcs.splice(0, this.slashArcs.length - MAX_SLASH_ARCS);
+    }
+    if (this.lightningArcs.length > MAX_LIGHTNING_ARCS) {
+      this.lightningArcs.splice(0, this.lightningArcs.length - MAX_LIGHTNING_ARCS);
+    }
+    if (this.plasmaFieldZones.length > MAX_PLASMA_FIELDS) {
+      this.plasmaFieldZones.splice(0, this.plasmaFieldZones.length - MAX_PLASMA_FIELDS);
+    }
+    let friendlyLasers = 0;
+    for (let i = 0; i < this.laserBeams.length; i++) {
+      if (!this.laserBeams[i].isEnemyBeam) friendlyLasers += 1;
+    }
+    if (friendlyLasers > MAX_FRIENDLY_LASERS) {
+      let toDrop = friendlyLasers - MAX_FRIENDLY_LASERS;
+      for (let i = 0; i < this.laserBeams.length && toDrop > 0; i++) {
+        if (!this.laserBeams[i].isEnemyBeam) {
+          this.laserBeams.splice(i, 1);
+          i -= 1;
+          toDrop -= 1;
+        }
+      }
     }
     if (audio && feel) {
       // references used above
@@ -1756,7 +1784,7 @@ export class WeaponSystem {
       life: 0.26,
       maxLife: 0.26,
     });
-    this.spawnBurstParticles(host, x, y, '#ff8a1e', '#ffe082', p.evolved ? 12 : 7, 220);
+    this.spawnBurstParticles(host, x, y, '#ff8a1e', '#ffe082', p.evolved ? 8 : 5, 210);
 
     const victims = enemyHash.queryRadius(x, y, rad, [], true);
     for (let i = 0; i < victims.length; i++) {
@@ -1939,6 +1967,15 @@ export class WeaponSystem {
           : s.maxRadius * (0.15 + 0.85 * Math.pow(progress, 0.65));
       }
     }
+    if (this.shockwaves.length > MAX_SHOCKWAVES) {
+      this.shockwaves.splice(0, this.shockwaves.length - MAX_SHOCKWAVES);
+    }
+    if (this.slashArcs.length > MAX_SLASH_ARCS) {
+      this.slashArcs.splice(0, this.slashArcs.length - MAX_SLASH_ARCS);
+    }
+    if (this.lightningArcs.length > MAX_LIGHTNING_ARCS) {
+      this.lightningArcs.splice(0, this.lightningArcs.length - MAX_LIGHTNING_ARCS);
+    }
   }
 
   public applyHit(
@@ -2025,22 +2062,24 @@ export class WeaponSystem {
       enemy.knockVy += ny * kb;
     }
 
-    // Sparks + popping damage number
-    host.spawnParticle(
-      enemy.x,
-      enemy.y,
-      nx * rng.range(70, 190) + rng.range(-50, 50),
-      ny * rng.range(70, 190) + rng.range(-50, 50),
-      isCrit ? 4.2 : 2.8,
-      isCrit ? '#ffd54f' : '#ffffff',
-      0.24,
-      true,
-    );
+    // Sparks + popping damage number (keep minor sparks restrained for readability)
+    if (isCrit || params.isHeavy || enemy.isBoss || rng.chance(0.45)) {
+      host.spawnParticle(
+        enemy.x,
+        enemy.y,
+        nx * rng.range(70, 180) + rng.range(-45, 45),
+        ny * rng.range(70, 180) + rng.range(-45, 45),
+        isCrit ? 4.2 : 2.6,
+        isCrit ? '#ffd54f' : '#ffffff',
+        0.22,
+        true,
+      );
+    }
 
     if (params.isExecute) {
-      host.spawnDamageText(enemy.x, enemy.y - enemy.radius, '斩杀!', '#ff2e7a', true, 1.5);
+      host.spawnDamageText(enemy.x, enemy.y - enemy.radius, '斩杀!', '#ff2e7a', true, 1.45);
     } else if (isCrit) {
-      host.spawnDamageText(enemy.x, enemy.y - enemy.radius, `${finalDmg}!`, '#ffd54f', true, 1.45);
+      host.spawnDamageText(enemy.x, enemy.y - enemy.radius, `${finalDmg}!`, '#ffd54f', true, 1.38);
     } else {
       host.spawnDamageText(
         enemy.x,
@@ -2048,7 +2087,7 @@ export class WeaponSystem {
         `${finalDmg}`,
         params.synergy === 'volt' ? '#80f4ff' : '#ffffff',
         false,
-        1.0,
+        enemy.isBoss || enemy.isElite ? 1.08 : 0.95,
       );
     }
 
@@ -2139,15 +2178,15 @@ export class WeaponSystem {
       const deathY = enemy.y;
       const wasFrozen = enemy.freezeTimer > 0;
 
-      // Death burst particles
+      // Death burst particles (crisp & bounded)
       this.spawnBurstParticles(
         host,
         deathX,
         deathY,
         enemy.color,
         enemy.coreColor,
-        enemy.isBoss ? 36 : enemy.isElite ? 18 : 7,
-        enemy.isBoss ? 340 : 190,
+        enemy.isBoss ? 22 : enemy.isElite ? 12 : 5,
+        enemy.isBoss ? 320 : 185,
       );
 
       if (executedByAspect) {

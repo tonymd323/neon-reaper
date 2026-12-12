@@ -10,7 +10,9 @@ import {
   CHARACTER_LIST,
   CHARACTERS,
   getTalentCost,
+  getWeaponsUsingPassive,
   MUTATORS,
+  PASSIVES,
   SYNERGY_META,
   TALENT_LIST,
   TALENTS,
@@ -20,7 +22,7 @@ import {
   FORGE_MULTI_COST,
   FORGE_PITY_THRESHOLD,
   FORGE_SINGLE_COST,
-  formatAffixLine,
+  formatAffixChip,
   GEAR_SET_IDS,
   GEAR_SETS,
   GEAR_SLOT_IDS,
@@ -46,8 +48,9 @@ import {
   generateStageConfig,
   rerollStageSeed,
 } from '../game/systems/StageGenerator';
-import type { GameEngine } from '../game/GameEngine';
+import type { GameEngine, VfxMode } from '../game/GameEngine';
 import type {
+  BiomeId,
   CharacterId,
   ChestReward,
   GameMode,
@@ -64,6 +67,25 @@ import type {
 
 type LobbyTab = 'deploy' | 'armory' | 'talents';
 type ArmoryFilter = 'all' | GearSlotId;
+
+const VFX_MODE_META: Record<VfxMode, { short: string; label: string }> = {
+  clear: { short: '✨清晰', label: '✨ 特效：清晰' },
+  vivid: { short: '🔥炫酷', label: '🔥 特效：炫酷' },
+  minimal: { short: '👁极简', label: '👁 特效：极简' },
+};
+
+const BIOME_ICONS: Record<BiomeId, string> = {
+  neon_ruins: '🌐',
+  plasma_reactor: '🔥',
+  cryo_datastream: '❄',
+  void_singularity: '🌀',
+};
+
+const HERO_SHORT_TAG: Record<CharacterId, string> = {
+  nightblade: '⚔ 脉冲斩刃 · 暴击14%',
+  volt: '⚡ 链式天雷 · 冷却-10%',
+  aegis: '🔥 霰弹 · 生命+38%',
+};
 
 function escapeHtml(raw: string): string {
   return raw
@@ -89,6 +111,24 @@ function formatPct(val: number): string {
   return `${Math.round(val * 100)}%`;
 }
 
+function formatTalentCurrentBonus(id: TalentId, lv: number): string {
+  if (lv <= 0) return TALENTS[id].perLevelLabel;
+  switch (id) {
+    case 'might':
+      return `攻 +${lv * 6}%`;
+    case 'vitality':
+      return `血+${lv * 18} · 甲+${lv % 2 ? (lv * 0.5).toFixed(1) : lv * 0.5}`;
+    case 'haste':
+      return `冷却 -${lv * 3}%`;
+    case 'greed':
+      return `金/分 +${lv * 8}%`;
+    case 'fortune':
+      return `暴+${lv % 2 ? (lv * 2.5).toFixed(1) : lv * 2.5}% · 宝+${lv * 8}%`;
+    case 'overdrive_core':
+      return `速+${lv * 3}% · 充+${lv * 10}%`;
+  }
+}
+
 export class UIManager {
   private root: HTMLElement;
   private engine: GameEngine;
@@ -99,6 +139,8 @@ export class UIManager {
   private stageConfig: StageConfig;
   private activeTab: LobbyTab = 'deploy';
   private armoryFilter: ArmoryFilter = 'all';
+  private seedDrawerOpen = false;
+  private overdriveTipDismissed = false;
 
   // Active modals & overlays
   private inspectedGearUid: string | null = null;
@@ -115,7 +157,6 @@ export class UIManager {
   private currentRunId: string | undefined;
   private lastSummary: RunSummary | null = null;
   private lastScoreSubmit: ScoreSubmitResponse | null = null;
-  private syncStatusText = '本地存档';
   private isCloudSynced = false;
 
   // Persistent DOM layers
@@ -135,6 +176,8 @@ export class UIManager {
     goldText: HTMLElement;
     timerText: HTMLElement;
     biomeChip: HTMLElement;
+    vfxBtn: HTMLButtonElement;
+    muteBtn: HTMLButtonElement;
     hpFill: HTMLElement;
     hpText: HTMLElement;
     weaponsRow: HTMLElement;
@@ -151,6 +194,7 @@ export class UIManager {
     comboWrap: HTMLElement;
     comboNum: HTMLElement;
     comboLabel: HTMLElement;
+    overdriveTip: HTMLElement;
     overdriveBtn: HTMLButtonElement;
     overdriveIcon: HTMLElement;
     overdriveText: HTMLElement;
@@ -217,6 +261,19 @@ export class UIManager {
     if (this.globalToastTimer) clearTimeout(this.globalToastTimer);
   }
 
+  private getVfxMode(): VfxMode {
+    return this.engine.getVfxMode();
+  }
+
+  private cycleVfxMode(): VfxMode {
+    const next = this.engine.cycleVfxMode();
+    if (this.hudRefs) {
+      this.hudRefs.vfxBtn.textContent = VFX_MODE_META[next].short;
+      this.hudRefs.vfxBtn.dataset.vfxMode = next;
+    }
+    return next;
+  }
+
   private bindEngineCallbacks(): void {
     this.engine.setCallbacks({
       onHudUpdate: (snap) => this.updateHud(snap),
@@ -224,7 +281,11 @@ export class UIManager {
       onChestOpen: (reward) => this.showChestModal(reward),
       onRunEnd: (summary) => void this.handleRunEnd(summary),
       onStateChange: (state) => this.handleStateChange(state),
-      onBanner: (text) => this.pushBattleToast(text, text.includes('传说') || text.includes('超武') || text.includes('跃迁')),
+      onBanner: (text) =>
+        this.pushBattleToast(
+          text,
+          text.includes('传说') || text.includes('超武') || text.includes('跃迁'),
+        ),
     });
   }
 
@@ -238,7 +299,6 @@ export class UIManager {
         saveLocalSave(this.save);
         await apiClient.syncSave(this.save);
         this.isCloudSynced = true;
-        this.syncStatusText = '云端已同步';
         this.refreshStagePreview();
         if (this.engine.getState() === 'menu') {
           this.renderLobby();
@@ -247,7 +307,6 @@ export class UIManager {
       }
     }
     this.isCloudSynced = false;
-    this.syncStatusText = health ? '游客本地存档' : '离线模式';
     if (this.engine.getState() === 'menu') {
       this.renderLobby();
     }
@@ -256,19 +315,12 @@ export class UIManager {
   private persistSave(syncCloud = true): void {
     saveLocalSave(this.save);
     if (syncCloud && apiClient.isAuthenticated) {
-      this.syncStatusText = '同步中...';
       void apiClient.syncSave(this.save).then((res) => {
-        if (res.ok && !res.offline) {
-          this.isCloudSynced = true;
-          this.syncStatusText = '云端已同步';
-        } else {
-          this.isCloudSynced = false;
-          this.syncStatusText = '离线本地存档';
-        }
-        const el = this.lobbyLayer.querySelector('.sync-indicator');
-        if (el) {
-          el.textContent = this.isCloudSynced ? '☁ 云端已同步' : `⚡ ${this.syncStatusText}`;
-          el.classList.toggle('synced', this.isCloudSynced);
+        this.isCloudSynced = Boolean(res.ok && !res.offline);
+        const dot = this.lobbyLayer.querySelector('.account-pill .status-dot');
+        if (dot) {
+          dot.classList.toggle('online', this.isCloudSynced);
+          dot.classList.toggle('offline', !this.isCloudSynced);
         }
       });
     }
@@ -279,7 +331,7 @@ export class UIManager {
     this.toastLayer.innerHTML = `<div class="global-toast">${escapeHtml(message)}</div>`;
     this.globalToastTimer = setTimeout(() => {
       this.toastLayer.innerHTML = '';
-    }, 2400);
+    }, 2200);
   }
 
   private refreshStagePreview(): void {
@@ -338,17 +390,58 @@ export class UIManager {
     }
   }
 
+  private hasBetterGearAvailable(): boolean {
+    for (const slot of GEAR_SLOT_IDS) {
+      const curPower = computeItemPower(this.save.equipped[slot]);
+      for (const item of this.save.inventory) {
+        if (item.slot === slot && computeItemPower(item) > curPower) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private autoEquipBestGear(): { changed: number; deltaPower: number } {
+    const beforePower = computeGearStats(this.save.equipped).powerScore;
+    let changed = 0;
+
+    for (const slot of GEAR_SLOT_IDS) {
+      const cur = this.save.equipped[slot];
+      let bestPower = computeItemPower(cur);
+      let bestUid: string | null = null;
+      let bestRarityOrder = cur ? RARITIES[cur.rarity].order : -1;
+
+      for (const item of this.save.inventory) {
+        if (item.slot !== slot) continue;
+        const p = computeItemPower(item);
+        const r = RARITIES[item.rarity].order;
+        if (p > bestPower || (p === bestPower && r > bestRarityOrder)) {
+          bestPower = p;
+          bestRarityOrder = r;
+          bestUid = item.uid;
+        }
+      }
+
+      if (bestUid && equipItem(this.save, bestUid)) {
+        changed += 1;
+      }
+    }
+
+    const afterPower = computeGearStats(this.save.equipped).powerScore;
+    return { changed, deltaPower: afterPower - beforePower };
+  }
+
   // =========================================================================
   // LOBBY SCREEN (Deploy / Armory / Talents)
   // =========================================================================
 
   private renderLobby(): void {
     const user = apiClient.currentUser;
-    const isOnline = apiClient.isOnline;
     const isMuted = this.engine.isMuted();
 
-    const accountLabel = user ? user.displayName : '登录 / 注册';
-    const dotClass = user && isOnline ? 'online' : 'offline';
+    const accountLabel = user ? user.displayName : '登录';
+    const dotClass = user && this.isCloudSynced ? 'online' : 'offline';
 
     let bodyHtml = '';
     if (this.activeTab === 'deploy') {
@@ -359,7 +452,7 @@ export class UIManager {
       bodyHtml = this.buildTalentsTabHtml();
     }
 
-    const invCount = this.save.inventory.length;
+    const hasUpgrade = this.hasBetterGearAvailable();
 
     this.lobbyLayer.innerHTML = `
       <div class="lobby-screen">
@@ -367,22 +460,19 @@ export class UIManager {
           <button class="account-pill" data-action="open-auth" title="账号与云存档">
             <span class="status-dot ${dotClass}"></span>
             <span>${escapeHtml(accountLabel)}</span>
+            ${this.isCloudSynced ? '<span style="opacity:.75;">☁</span>' : ''}
           </button>
-          <div class="topbar-actions">
-            <button class="icon-btn" data-action="open-leaderboard">🏆 排行榜</button>
-            <button class="icon-btn" data-action="toggle-mute" aria-label="音效开关">${isMuted ? '🔇' : '🔊'}</button>
-          </div>
-        </header>
 
-        <div class="lobby-resource-strip">
           <div class="resource-group">
             <span class="resource-pill gold mono">🪙 ${formatNumber(this.save.gold)}</span>
             <span class="resource-pill cores mono">💠 ${formatNumber(this.save.cores)}</span>
           </div>
-          <span class="sync-indicator ${this.isCloudSynced ? 'synced' : ''}">
-            ${this.isCloudSynced ? '☁ 云端已同步' : `⚡ ${escapeHtml(this.syncStatusText)}`}
-          </span>
-        </div>
+
+          <div class="topbar-actions">
+            <button class="icon-btn icon-only" data-action="open-leaderboard" aria-label="排行榜" title="排行榜">🏆</button>
+            <button class="icon-btn icon-only" data-action="toggle-mute" aria-label="音效开关" title="音效">${isMuted ? '🔇' : '🔊'}</button>
+          </div>
+        </header>
 
         <main class="lobby-body" id="lobby-body">
           ${bodyHtml}
@@ -396,7 +486,7 @@ export class UIManager {
           <button class="tab-btn ${this.activeTab === 'armory' ? 'active' : ''}" data-tab="armory">
             <span class="tab-icon">🛡</span>
             <span>军械库</span>
-            ${invCount > 0 ? `<span class="tab-badge">${invCount}</span>` : ''}
+            ${hasUpgrade ? `<span class="tab-badge upgrade">▲</span>` : ''}
           </button>
           <button class="tab-btn ${this.activeTab === 'talents' ? 'active' : ''}" data-tab="talents">
             <span class="tab-icon">🧬</span>
@@ -413,7 +503,9 @@ export class UIManager {
     const mode = this.save.selectedMode;
     const tier = this.save.selectedTier;
     const biome = BIOMES[this.stageConfig.biome];
+    const biomeIcon = BIOME_ICONS[this.stageConfig.biome];
     const gearStats = computeGearStats(this.save.equipped);
+    const bestScore = this.save.bestScores[mode] ?? 0;
 
     const tierHtml = [1, 2, 3, 4, 5]
       .map(
@@ -430,8 +522,7 @@ export class UIManager {
         const m = MUTATORS[mId];
         return `
           <span class="mutator-chip" title="${escapeHtml(m.description)}">
-            <span>${escapeHtml(m.name)}</span>
-            <strong class="mono">+${Math.round(m.scoreBonusPct * 100)}%</strong>
+            ${escapeHtml(m.name)}
           </span>
         `;
       })
@@ -440,89 +531,96 @@ export class UIManager {
     const charsHtml = CHARACTER_LIST.map((ch) => {
       const unlocked = this.save.unlockedCharacters.includes(ch.id);
       const selected = this.save.selectedCharacter === ch.id;
-      const starter = WEAPONS[ch.starterWeapon];
       return `
         <div
           class="char-card ${selected ? 'selected' : ''} ${unlocked ? '' : 'locked'}"
           style="--char-color: ${ch.color}"
           data-char="${ch.id}"
         >
+          ${selected ? '<span class="char-selected-dot">✓</span>' : ''}
           <div class="char-avatar">${ch.icon}</div>
           <div class="char-name">${escapeHtml(ch.name)}</div>
-          <div class="char-weapon">${starter.icon} ${escapeHtml(starter.name)}</div>
-          <div class="char-ult">大招: ${escapeHtml(ch.ultimateName)}</div>
+          <div class="char-tag">${escapeHtml(HERO_SHORT_TAG[ch.id])}</div>
           ${
             unlocked
-              ? `<span style="font-size:10px;color:${selected ? ch.color : 'var(--text-muted)'};font-weight:700;">${selected ? '✓ 已出战' : '点击切换'}</span>`
-              : `<button class="char-unlock-btn" data-unlock-char="${ch.id}">🔓 ${ch.unlockCost} 金</button>`
+              ? ''
+              : `<button class="char-unlock-btn" data-unlock-char="${ch.id}">🔓 ${ch.unlockCost}金</button>`
           }
         </div>
       `;
     }).join('');
 
-    const bestScore = this.save.bestScores[mode] ?? 0;
-
     return `
       <div class="hero-header">
         <div class="hero-title">NEON REAPER</div>
-        <div class="hero-subtitle">霓虹收割者 · 战力 ${formatNumber(gearStats.powerScore)} · 最高分 ${formatNumber(bestScore)}</div>
-      </div>
-
-      <div class="mode-switch">
-        <button class="mode-btn ${mode === 'stage' ? 'active' : ''}" data-mode="stage">
-          <span>🎯 随机闯关</span>
-          <small>5分钟 · 终极 Boss · 爆装</small>
-        </button>
-        <button class="mode-btn endless ${mode === 'endless' ? 'active' : ''}" data-mode="endless">
-          <span>∞ 无尽模式</span>
-          <small>90s 生态跃迁 · 冲榜</small>
-        </button>
-      </div>
-
-      <div class="tier-row">
-        <span class="tier-label">难度阶层</span>
-        <div class="tier-pills">${tierHtml}</div>
-      </div>
-
-      <section class="stage-card" style="--biome-accent: ${biome.palette.primary}">
-        <div class="stage-card-head">
-          <div class="biome-badge">
-            <span>🌐 ${escapeHtml(biome.name)}</span>
-            <span style="font-size:10px;opacity:.75;">[${escapeHtml(biome.badge)}]</span>
-          </div>
-          <span class="score-mult-badge mono">积分 ×${this.stageConfig.scoreMultiplier.toFixed(2)}</span>
+        <div class="hero-pills">
+          <span class="mini-stat-pill mono">⚡ 战力 ${formatNumber(gearStats.powerScore)}</span>
+          <span class="mini-stat-pill mono">🏆 最高 ${formatNumber(bestScore)}</span>
         </div>
-        <div class="stage-desc">机关：${escapeHtml(biome.hazardSummary)} · ${escapeHtml(biome.description)}</div>
-        <div class="mutator-list">${mutatorsHtml}</div>
-        <div class="seed-row">
-          <span style="font-size:11px;color:var(--text-muted);font-weight:700;">种子</span>
-          <input
-            type="text"
-            class="seed-input"
-            id="stage-seed-input"
-            maxlength="20"
-            value="${escapeHtml(this.stageSeed)}"
-            aria-label="关卡种子"
-          />
-          <button class="btn-neon btn-sm" data-action="reroll-seed">🎲 重随</button>
-        </div>
-      </section>
-
-      <div class="section-label">
-        <span>选择收割者机甲</span>
-        <span style="color:var(--neon-cyan);font-size:11px;">${escapeHtml(CHARACTERS[this.save.selectedCharacter].ultimateDescription)}</span>
       </div>
 
       <div class="char-grid">${charsHtml}</div>
 
+      <div class="mode-tier-panel">
+        <div class="mode-switch">
+          <button class="mode-btn ${mode === 'stage' ? 'active' : ''}" data-mode="stage">
+            🎯 随机闯关 5分钟
+          </button>
+          <button class="mode-btn endless ${mode === 'endless' ? 'active' : ''}" data-mode="endless">
+            ∞ 无尽冲榜
+          </button>
+        </div>
+        <div class="tier-pills">${tierHtml}</div>
+      </div>
+
+      <section class="stage-strip" style="--biome-accent: ${biome.palette.primary}">
+        <div class="stage-strip-top">
+          <div class="biome-badge">
+            <span>${biomeIcon} ${escapeHtml(biome.name)}</span>
+            <span class="hazard-mini">${escapeHtml(biome.hazardSummary)}</span>
+          </div>
+          <div class="stage-strip-right">
+            <span class="score-mult-badge mono">×${this.stageConfig.scoreMultiplier.toFixed(2)}</span>
+            <button class="dice-btn" data-action="reroll-seed" title="随机关卡" aria-label="随机关卡">🎲</button>
+          </div>
+        </div>
+
+        <div class="stage-strip-bottom">
+          <div class="mutator-list">${mutatorsHtml}</div>
+          <button class="seed-toggle-btn" data-action="toggle-seed">
+            种子/自定义 ${this.seedDrawerOpen ? '▴' : '▾'}
+          </button>
+        </div>
+
+        ${
+          this.seedDrawerOpen
+            ? `
+            <div class="seed-row">
+              <input
+                type="text"
+                class="seed-input"
+                id="stage-seed-input"
+                maxlength="20"
+                value="${escapeHtml(this.stageSeed)}"
+                placeholder="输入种子码"
+                aria-label="关卡种子"
+              />
+              <button class="btn-neon btn-sm" data-action="reroll-seed">🎲 重随</button>
+            </div>
+            `
+            : ''
+        }
+      </section>
+
       <button class="btn-deploy ${mode === 'endless' ? 'endless-cta' : ''}" data-action="start-run">
-        ${mode === 'endless' ? '∞ 开启无尽冲榜' : `⚡ 立即出击 (T${tier})`}
+        ${mode === 'endless' ? '∞ 开始割草 · 无尽' : `⚡ 开始割草 · T${tier}`}
       </button>
     `;
   }
 
   private buildArmoryTabHtml(): string {
     const stats = computeGearStats(this.save.equipped);
+    const hasUpgrade = this.hasBetterGearAvailable();
 
     const slotsHtml = GEAR_SLOT_IDS.map((slotId) => {
       const slotDef = GEAR_SLOTS[slotId];
@@ -532,28 +630,38 @@ export class UIManager {
           <div class="equip-slot-card">
             <div class="equip-slot-top">
               <span>${slotDef.icon} ${escapeHtml(slotDef.name)}</span>
-              <span>空槽位</span>
+              <span>空</span>
             </div>
-            <div style="font-size:11px;color:var(--text-muted);margin-top:8px;">点击下方背包装备穿戴</div>
+            <div class="equip-slot-empty">点击下方穿戴</div>
           </div>
         `;
       }
       const rar = RARITIES[item.rarity];
-      const setLabel = item.setId ? GEAR_SETS[item.setId].name.replace('套装', '') : '';
+      const chips: string[] = [
+        `<span class="stat-chip main">${escapeHtml(formatAffixChip(item.mainStat.id, item.mainStat.value))}</span>`,
+      ];
+      for (const af of item.affixes.slice(0, 2)) {
+        chips.push(
+          `<span class="stat-chip">${escapeHtml(formatAffixChip(af.id, af.value))}</span>`,
+        );
+      }
+      if (item.legendaryAspect) {
+        const asp = LEGENDARY_ASPECTS[item.legendaryAspect];
+        chips.push(
+          `<span class="stat-chip legendary">★ ${escapeHtml(asp.shortDesc)}</span>`,
+        );
+      }
+
       return `
         <button
           class="equip-slot-card filled rarity-${item.rarity} rarity-border"
           data-inspect-gear="${escapeHtml(item.uid)}"
         >
           <div class="equip-slot-top">
-            <span>${slotDef.icon} ${escapeHtml(slotDef.name)}</span>
-            <span class="rarity-text" style="font-weight:800;">${escapeHtml(rar.name)}</span>
+            <span class="equip-slot-name rarity-text">${slotDef.icon} ${escapeHtml(item.name)}</span>
+            <span class="rarity-text mono" style="font-weight:800;font-size:10px;">${escapeHtml(rar.name)}</span>
           </div>
-          <div class="equip-slot-name rarity-text">${escapeHtml(item.name)}</div>
-          <div class="equip-slot-stat">${escapeHtml(formatAffixLine(item.mainStat.id, item.mainStat.value))}</div>
-          <div class="equip-slot-affix-count">
-            ${item.affixes.length}词条${setLabel ? ` · ${escapeHtml(setLabel)}套` : ''}${item.legendaryAspect ? ' · ★传奇' : ''}
-          </div>
+          <div class="chip-wrap">${chips.join('')}</div>
         </button>
       `;
     }).join('');
@@ -564,9 +672,15 @@ export class UIManager {
       const active = setMap.get(setId);
       const count = active?.count ?? 0;
       const cls = active?.has4pc ? 'active-4' : active?.has2pc ? 'active-2' : '';
+      const shortName = def.name.replace('套装', '');
+      const bonusNote = active?.has4pc
+        ? ` · ${def.bonus4pcDesc}`
+        : active?.has2pc
+          ? ` · ${def.bonus2pcDesc}`
+          : '';
       return `
-        <span class="set-pill ${cls}" title="2件: ${escapeHtml(def.bonus2pcDesc)} | 4件: ${escapeHtml(def.bonus4pcDesc)}">
-          ${escapeHtml(def.name)} (${count}/4)
+        <span class="set-pill ${cls}" title="2件:${escapeHtml(def.bonus2pcDesc)} | 4件:${escapeHtml(def.bonus4pcDesc)}">
+          ${escapeHtml(shortName)} ${count}/4${escapeHtml(bonusNote)}
         </span>
       `;
     }).join('');
@@ -579,18 +693,21 @@ export class UIManager {
 
     const invHtml =
       filteredInv.length === 0
-        ? `<div class="empty-state" style="grid-column:1/-1;">暂无该槽位装备，点击上方锻造或进入战斗刷宝！</div>`
+        ? `<div class="empty-state" style="grid-column:1/-1;">暂无装备 · 锻造或战斗掉落</div>`
         : filteredInv
             .map((item) => {
               const slotDef = GEAR_SLOTS[item.slot];
               const power = computeItemPower(item);
+              const eqPower = computeItemPower(this.save.equipped[item.slot]);
+              const isBetter = power > eqPower;
               return `
                 <button
                   class="inv-item rarity-${item.rarity} rarity-border"
                   data-inspect-gear="${escapeHtml(item.uid)}"
                   title="${escapeHtml(item.name)}"
                 >
-                  ${item.setId ? '<span class="inv-set-dot" title="套装装备"></span>' : ''}
+                  ${item.setId ? '<span class="inv-set-dot" title="套装"></span>' : ''}
+                  ${isBetter ? '<span class="inv-up-tag">▲</span>' : ''}
                   <span class="inv-icon">${slotDef.icon}</span>
                   <span class="inv-name rarity-text">${escapeHtml(item.name)}</span>
                   <span class="inv-meta mono">⚡${power}</span>
@@ -601,10 +718,10 @@ export class UIManager {
 
     const filters: Array<{ id: ArmoryFilter; label: string }> = [
       { id: 'all', label: '全部' },
-      { id: 'weapon_core', label: '武器' },
-      { id: 'exo_armor', label: '护甲' },
-      { id: 'thruster', label: '推进' },
-      { id: 'neural_chip', label: '芯片' },
+      { id: 'weapon_core', label: '⚔' },
+      { id: 'exo_armor', label: '🛡' },
+      { id: 'thruster', label: '🚀' },
+      { id: 'neural_chip', label: '🧠' },
     ];
 
     const filterHtml = filters
@@ -622,45 +739,45 @@ export class UIManager {
     ).length;
 
     return `
-      <div class="section-label">
-        <span>已穿戴机甲装备 (点击洗练/查看)</span>
-        <span class="mono" style="color:var(--neon-gold);">战力 ${formatNumber(stats.powerScore)}</span>
+      <div class="armory-top-bar">
+        <span class="mono armory-power">⚡ 战力 ${formatNumber(stats.powerScore)}</span>
+        <button class="btn-auto-equip ${hasUpgrade ? 'pulse' : ''}" data-action="auto-equip-best">
+          ⚡ 一键最强穿戴
+        </button>
       </div>
 
       <div class="equipped-grid">${slotsHtml}</div>
 
       <div class="set-resonance-bar">${setsHtml}</div>
 
-      <div class="stats-strip">
-        <div class="stat-mini"><span>攻击</span><strong>+${formatPct(stats.attackPct)}</strong></div>
-        <div class="stat-mini"><span>暴击</span><strong>+${formatPct(stats.critRate)}</strong></div>
-        <div class="stat-mini"><span>冷却</span><strong>-${formatPct(stats.cooldownPct)}</strong></div>
-        <div class="stat-mini"><span>弹道</span><strong>+${stats.bonusProjectiles}</strong></div>
-        <div class="stat-mini"><span>范围</span><strong>+${formatPct(stats.areaPct)}</strong></div>
-        <div class="stat-mini"><span>生命</span><strong>+${Math.round(stats.flatHp)}</strong></div>
-        <div class="stat-mini"><span>积分</span><strong>+${formatPct(stats.scoreBonusPct)}</strong></div>
-        <div class="stat-mini"><span>掉宝</span><strong>+${formatPct(stats.magicFindPct)}</strong></div>
+      <div class="stats-strip-chips mono">
+        <span>⚔攻+${formatPct(stats.attackPct)}</span>
+        <span>💥暴+${formatPct(stats.critRate)}</span>
+        <span>🌀冷-${formatPct(stats.cooldownPct)}</span>
+        <span>✦弹+${stats.bonusProjectiles}</span>
+        <span>⭕范+${formatPct(stats.areaPct)}</span>
+        <span>❤血+${Math.round(stats.flatHp)}</span>
+        <span>🏆分+${formatPct(stats.scoreBonusPct)}</span>
+        <span>🍀宝+${formatPct(stats.magicFindPct)}</span>
       </div>
 
       <div class="forge-bar">
         <button class="btn-neon btn-sm" data-action="forge-single" ${this.save.gold < FORGE_SINGLE_COST ? 'disabled' : ''}>
-          🔨 锻造 1x (${FORGE_SINGLE_COST}金)
+          🔨 锻造1x · ${FORGE_SINGLE_COST}金
         </button>
         <button class="btn-neon btn-gold btn-sm" data-action="forge-multi" ${this.save.gold < FORGE_MULTI_COST ? 'disabled' : ''}>
-          ✨ 5连保底紫+ (${FORGE_MULTI_COST}金)
+          ✨ 5连紫+ · ${FORGE_MULTI_COST}金
         </button>
       </div>
 
       <div class="filter-bar">
         <div class="filter-pills">${filterHtml}</div>
-        <button class="btn-danger btn-sm" data-action="auto-salvage" ${lowCount === 0 ? 'disabled' : ''}>
-          ♻ 分解白/绿 (${lowCount})
-        </button>
-      </div>
-
-      <div class="section-label">
-        <span>装备背包 (${this.save.inventory.length}/80)</span>
-        <span style="font-size:10.5px;color:var(--text-muted);">史诗保底 ${this.save.forgePityCounter}/${FORGE_PITY_THRESHOLD}</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="mono" style="font-size:10px;color:var(--text-muted);">保底 ${this.save.forgePityCounter}/${FORGE_PITY_THRESHOLD}</span>
+          <button class="btn-danger btn-sm" data-action="auto-salvage" ${lowCount === 0 ? 'disabled' : ''}>
+            ♻ 分解白绿(${lowCount})
+          </button>
+        </div>
       </div>
 
       <div class="inventory-grid">${invHtml}</div>
@@ -678,33 +795,33 @@ export class UIManager {
         return `<span class="talent-pip ${idx < lv ? 'filled' : ''}"></span>`;
       }).join('');
 
+      const bonusText = formatTalentCurrentBonus(t.id, lv);
+
       return `
         <div class="talent-card">
           <div class="talent-head">
-            <span class="talent-icon">${t.icon}</span>
-            <span class="talent-lvl">LV.${lv}/${t.maxLevel}</span>
+            <div class="talent-title-wrap">
+              <span class="talent-icon">${t.icon}</span>
+              <span class="talent-name" style="color:${t.color}">${escapeHtml(t.name)}</span>
+            </div>
+            <span class="talent-lvl">Lv.${lv}/${t.maxLevel}</span>
           </div>
-          <div class="talent-name" style="color:${t.color}">${escapeHtml(t.name)}</div>
-          <div class="talent-desc">${escapeHtml(t.description)}<br/><strong style="color:var(--text-primary);">${escapeHtml(t.perLevelLabel)} / 级</strong></div>
+          <div class="talent-bonus mono ${lv > 0 ? 'active' : ''}">
+            ${lv > 0 ? escapeHtml(bonusText) : `每级 ${escapeHtml(t.perLevelLabel)}`}
+          </div>
           <div class="talent-pips">${pips}</div>
           <button
             class="btn-neon btn-sm ${maxed ? 'btn-ghost' : ''}"
             data-upgrade-talent="${t.id}"
             ${!canBuy ? 'disabled' : ''}
           >
-            ${maxed ? '✓ 已满级' : `升级 · 🪙 ${formatNumber(cost)}`}
+            ${maxed ? '✓ 已满级' : `🪙 ${formatNumber(cost)}`}
           </button>
         </div>
       `;
     }).join('');
 
-    return `
-      <div class="section-label">
-        <span>永久局外天赋强化</span>
-        <span style="font-size:11px;color:var(--neon-cyan);">升级自动同步云端</span>
-      </div>
-      <div class="talent-grid">${cardsHtml}</div>
-    `;
+    return `<div class="talent-grid">${cardsHtml}</div>`;
   }
 
   private bindLobbyEvents(): void {
@@ -772,6 +889,14 @@ export class UIManager {
       });
     });
 
+    // Seed drawer toggle
+    this.lobbyLayer
+      .querySelector('[data-action="toggle-seed"]')
+      ?.addEventListener('click', () => {
+        this.seedDrawerOpen = !this.seedDrawerOpen;
+        this.renderLobby();
+      });
+
     // Seed input & reroll
     const seedInput = this.lobbyLayer.querySelector<HTMLInputElement>('#stage-seed-input');
     seedInput?.addEventListener('change', () => {
@@ -782,12 +907,14 @@ export class UIManager {
     });
 
     this.lobbyLayer
-      .querySelector('[data-action="reroll-seed"]')
-      ?.addEventListener('click', () => {
-        this.stageSeed = rerollStageSeed();
-        this.refreshStagePreview();
-        this.engine.audio.playRouletteTick(1.4);
-        this.renderLobby();
+      .querySelectorAll('[data-action="reroll-seed"]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.stageSeed = rerollStageSeed();
+          this.refreshStagePreview();
+          this.engine.audio.playRouletteTick(1.4);
+          this.renderLobby();
+        });
       });
 
     // Character selection & unlocking
@@ -812,7 +939,7 @@ export class UIManager {
         const def = CHARACTERS[charId];
         if (!def || this.save.unlockedCharacters.includes(charId)) return;
         if (this.save.gold < def.unlockCost) {
-          this.showGlobalToast(`金币不足，需要 ${def.unlockCost} 金币`);
+          this.showGlobalToast(`金币不足（需 ${def.unlockCost} 金）`);
           return;
         }
         this.save.gold -= def.unlockCost;
@@ -820,7 +947,7 @@ export class UIManager {
         this.save.selectedCharacter = charId;
         this.persistSave(true);
         this.engine.audio.playJackpot();
-        this.showGlobalToast(`已解锁新角色：${def.name}！`);
+        this.showGlobalToast(`已解锁 ${def.name}！`);
         this.renderLobby();
       });
     });
@@ -833,6 +960,21 @@ export class UIManager {
       });
 
     // Armory events
+    this.lobbyLayer
+      .querySelector('[data-action="auto-equip-best"]')
+      ?.addEventListener('click', () => {
+        const res = this.autoEquipBestGear();
+        if (res.changed === 0) {
+          this.showGlobalToast('✓ 已是最强装备配置');
+          return;
+        }
+        this.persistSave(true);
+        this.engine.audio.playJackpot();
+        const deltaStr = res.deltaPower >= 0 ? `+${formatNumber(res.deltaPower)}` : formatNumber(res.deltaPower);
+        this.showGlobalToast(`⚡ 换装 ${res.changed} 件 · 战力 ${deltaStr}`);
+        this.renderLobby();
+      });
+
     this.lobbyLayer
       .querySelectorAll<HTMLElement>('[data-inspect-gear]')
       .forEach((btn) => {
@@ -859,7 +1001,7 @@ export class UIManager {
       ?.addEventListener('click', () => {
         const res = forgeEquipment(this.save, 'single');
         if (!res.ok) {
-          this.showGlobalToast(res.error ?? '锻造失败');
+          this.showGlobalToast(res.error ?? '金币不足');
           return;
         }
         this.persistSave(true);
@@ -871,7 +1013,7 @@ export class UIManager {
           } else {
             this.engine.audio.playPickupSpecial();
           }
-          this.showGlobalToast(`锻造获得 [${rar.name}] ${item.name}！`);
+          this.showGlobalToast(`获得 [${rar.name}] ${item.name}`);
           this.inspectedGearUid = item.uid;
         }
         this.renderLobby();
@@ -883,19 +1025,15 @@ export class UIManager {
       ?.addEventListener('click', () => {
         const res = forgeEquipment(this.save, 'multi');
         if (!res.ok) {
-          this.showGlobalToast(res.error ?? '锻造失败');
+          this.showGlobalToast(res.error ?? '金币不足');
           return;
         }
         this.persistSave(true);
         this.engine.audio.playJackpot();
         const sorted = sortInventory(res.items);
         const best = sorted[0];
-        const summaryNames = sorted
-          .map((i) => `[${RARITIES[i.rarity].name}]${i.name}`)
-          .slice(0, 2)
-          .join('、');
-        this.showGlobalToast(`5连锻造完成！最佳：${summaryNames}...`);
         if (best) {
+          this.showGlobalToast(`5连出货！最佳：[${RARITIES[best.rarity].name}] ${best.name}`);
           this.inspectedGearUid = best.uid;
         }
         this.renderLobby();
@@ -907,13 +1045,13 @@ export class UIManager {
       ?.addEventListener('click', () => {
         const res = autoSalvageLowRarity(this.save, 'uncommon');
         if (res.salvagedCount === 0) {
-          this.showGlobalToast('背包中没有可分解的普通/精良装备');
+          this.showGlobalToast('无可分解白/绿装');
           return;
         }
         this.persistSave(true);
         this.engine.audio.playPickupSpecial();
         this.showGlobalToast(
-          `已分解 ${res.salvagedCount} 件装备，获得 +${res.coresGained} 晶核、+${res.goldGained} 金币`,
+          `分解 ${res.salvagedCount} 件 · +${res.coresGained}💠 +${res.goldGained}🪙`,
         );
         this.renderLobby();
       });
@@ -936,7 +1074,7 @@ export class UIManager {
           this.save.talents[id] = curLv + 1;
           this.persistSave(true);
           this.engine.audio.playLevelUp();
-          this.showGlobalToast(`${def.name} 升至 LV.${curLv + 1}！`);
+          this.showGlobalToast(`${def.name} Lv.${curLv + 1}`);
           this.renderLobby();
         });
       });
@@ -993,19 +1131,15 @@ export class UIManager {
       const cmp = compareGearWithEquipped(this.save.equipped, item);
       const sign = cmp.deltaPower >= 0 ? '+' : '';
       const cls = cmp.deltaPower >= 0 ? 'diff-pos' : 'diff-neg';
-      compareHtml = `<span class="${cls}">对比当前穿戴：${sign}${cmp.deltaPower} 战力</span>`;
+      compareHtml = `<span class="${cls}">${sign}${cmp.deltaPower}⚡</span>`;
     } else {
-      compareHtml = `<span style="font-size:11px;color:var(--neon-cyan);font-weight:700;">✓ 当前已穿戴</span>`;
+      compareHtml = `<span style="font-size:11px;color:var(--neon-cyan);font-weight:700;">✓ 已穿戴</span>`;
     }
 
-    const affixesHtml = item.affixes
+    const affixChipsHtml = item.affixes
       .map(
-        (af) => `
-        <div class="affix-row">
-          <span>${escapeHtml(formatAffixLine(af.id, af.value).split(' ')[0])}</span>
-          <span class="affix-val">${escapeHtml(formatAffixLine(af.id, af.value).split(' ').slice(1).join(' '))}</span>
-        </div>
-      `,
+        (af) =>
+          `<span class="detail-chip">${escapeHtml(formatAffixChip(af.id, af.value))}</span>`,
       )
       .join('');
 
@@ -1015,11 +1149,11 @@ export class UIManager {
       const stats = computeGearStats(this.save.equipped);
       const active = stats.activeSets.find((s) => s.setId === item.setId);
       const count = active?.count ?? 0;
+      const shortName = setDef.name.replace('套装', '');
       setHtml = `
         <div class="set-box">
-          <strong>套装：${escapeHtml(setDef.name)} (${count}/4)</strong>
-          <div>(2件) ${escapeHtml(setDef.bonus2pcDesc)}</div>
-          <div>(4件) ${escapeHtml(setDef.bonus4pcDesc)}</div>
+          <strong>${escapeHtml(shortName)} ${count}/4</strong>
+          <span>2件: ${escapeHtml(setDef.bonus2pcDesc)} · 4件: ${escapeHtml(setDef.bonus4pcDesc)}</span>
         </div>
       `;
     }
@@ -1029,8 +1163,8 @@ export class UIManager {
       const asp = LEGENDARY_ASPECTS[item.legendaryAspect];
       aspectHtml = `
         <div class="legendary-box">
-          <strong>${asp.icon} 传奇特效【${escapeHtml(asp.name)}】</strong>
-          <div>${escapeHtml(asp.description)}</div>
+          <strong>★ ${asp.icon} ${escapeHtml(asp.name)}</strong>
+          <span>${escapeHtml(asp.description)}</span>
         </div>
       `;
     }
@@ -1042,8 +1176,8 @@ export class UIManager {
             <div>
               <div class="modal-title rarity-text">${slotDef.icon} ${escapeHtml(item.name)}</div>
               <div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
-                <span class="rarity-badge rarity-${item.rarity}">${escapeHtml(rar.name)} · Lv.${item.level}</span>
-                <span class="mono" style="font-size:11.5px;color:var(--neon-gold);">⚡ ${power}</span>
+                <span class="rarity-badge rarity-${item.rarity}">${escapeHtml(rar.name)}</span>
+                <span class="mono" style="font-size:12px;color:var(--neon-gold);">⚡${power}</span>
                 ${compareHtml}
               </div>
             </div>
@@ -1051,16 +1185,10 @@ export class UIManager {
           </div>
 
           <div class="modal-scroll">
-            <div class="affix-row" style="border-color:color-mix(in srgb, var(--rc) 50%, transparent);">
-              <span style="font-weight:800;color:#fff;">主属性</span>
-              <span class="affix-val" style="color:var(--neon-cyan);">${escapeHtml(formatAffixLine(item.mainStat.id, item.mainStat.value))}</span>
+            <div class="detail-main-chip">
+              <span class="detail-chip main">${escapeHtml(formatAffixChip(item.mainStat.id, item.mainStat.value))}</span>
+              ${affixChipsHtml}
             </div>
-
-            <div class="section-label">
-              <span>随机词条 (${item.affixes.length}条)</span>
-              <span style="font-size:10.5px;color:var(--text-muted);">已洗练 ${item.reforgeCount} 次</span>
-            </div>
-            <div class="affix-list">${affixesHtml}</div>
 
             ${aspectHtml}
             ${setHtml}
@@ -1069,8 +1197,8 @@ export class UIManager {
           <div class="action-row">
             ${
               isEquipped
-                ? `<button class="btn-ghost" data-action="unequip-gear">卸下装备</button>`
-                : `<button class="btn-neon" data-action="equip-gear">⚡ 穿戴装备</button>`
+                ? `<button class="btn-ghost" data-action="unequip-gear">卸下</button>`
+                : `<button class="btn-neon" data-action="equip-gear">⚡ 穿戴</button>`
             }
             <button class="btn-neon btn-gold" data-action="reforge-gear" ${canReforge ? '' : 'disabled'}>
               🎲 洗练 (${reforgeCost.gold}金/${reforgeCost.cores}核)
@@ -1079,7 +1207,7 @@ export class UIManager {
 
           ${
             !isEquipped
-              ? `<button class="btn-danger btn-sm" style="width:100%;" data-action="salvage-gear">♻ 分解装备 (+${rar.salvageCores} 晶核 / +${rar.salvageGold} 金币)</button>`
+              ? `<button class="btn-danger btn-sm" style="width:100%;" data-action="salvage-gear">♻ 分解 (+${rar.salvageCores}💠 +${rar.salvageGold}🪙)</button>`
               : ''
           }
         </div>
@@ -1130,12 +1258,12 @@ export class UIManager {
       ?.addEventListener('click', () => {
         const res = reforgeEquipment(this.save, item.uid);
         if (!res.ok) {
-          this.showGlobalToast(res.error ?? '洗练失败');
+          this.showGlobalToast(res.error ?? '材料不足');
           return;
         }
         this.persistSave(true);
         this.engine.audio.playEvo();
-        this.showGlobalToast(`词条洗练成功！随机词条已刷新`);
+        this.showGlobalToast('🎲 词条已刷新！');
         if (this.engine.getState() === 'menu') this.renderLobby();
         this.renderGearDetailModal(item.uid);
       });
@@ -1147,9 +1275,7 @@ export class UIManager {
         if (res.salvagedCount > 0) {
           this.persistSave(true);
           this.engine.audio.playPickupSpecial();
-          this.showGlobalToast(
-            `已分解 ${item.name}，获得 +${res.coresGained} 晶核、+${res.goldGained} 金币`,
-          );
+          this.showGlobalToast(`+${res.coresGained}💠 +${res.goldGained}🪙`);
           this.inspectedGearUid = null;
           this.renderOverlayModals();
           if (this.engine.getState() === 'menu') this.renderLobby();
@@ -1165,13 +1291,12 @@ export class UIManager {
         <div class="modal-backdrop" data-close-overlay="1">
           <div class="modal-card" onclick="event.stopPropagation()">
             <div class="modal-head">
-              <div class="modal-title">👤 账号与云存档</div>
+              <div class="modal-title">👤 云端账号</div>
               <button class="modal-close" data-action="close-auth">✕</button>
             </div>
-            <div class="glass-panel" style="padding:12px;display:flex;flex-direction:column;gap:6px;">
-              <div><strong>昵称：</strong>${escapeHtml(user.displayName)}</div>
-              <div><strong>账号：</strong><span class="mono">@${escapeHtml(user.username)}</span></div>
-              <div><strong>云端状态：</strong>${this.isCloudSynced ? '<span style="color:var(--neon-green)">已连接并自动同步</span>' : '<span style="color:var(--neon-gold)">离线缓存（恢复后同步）</span>'}</div>
+            <div class="glass-panel" style="padding:10px;display:flex;flex-direction:column;gap:5px;font-size:13px;">
+              <div><strong>${escapeHtml(user.displayName)}</strong> <span class="mono" style="color:var(--text-muted);">@${escapeHtml(user.username)}</span></div>
+              <div style="font-size:12px;">${this.isCloudSynced ? '<span style="color:var(--neon-green)">☁ 已自动同步</span>' : '<span style="color:var(--neon-gold)">⚡ 本地缓存</span>'}</div>
             </div>
             <div class="action-row">
               <button class="btn-neon" data-action="manual-sync">☁ 立即同步</button>
@@ -1189,8 +1314,7 @@ export class UIManager {
         ?.addEventListener('click', async () => {
           const res = await apiClient.syncSave(this.save);
           this.isCloudSynced = Boolean(res.ok && !res.offline);
-          this.syncStatusText = this.isCloudSynced ? '云端已同步' : '同步失败(离线)';
-          this.showGlobalToast(this.isCloudSynced ? '云存档同步成功！' : '无法连接服务器，已保存在本地');
+          this.showGlobalToast(this.isCloudSynced ? '☁ 同步成功' : '离线保存本地');
           this.renderLobby();
           this.renderAuthModal();
         });
@@ -1199,11 +1323,10 @@ export class UIManager {
         ?.addEventListener('click', () => {
           apiClient.logout();
           this.isCloudSynced = false;
-          this.syncStatusText = '游客本地存档';
           this.authModalOpen = false;
           this.renderOverlayModals();
           this.renderLobby();
-          this.showGlobalToast('已退出账号，切换为本地游客模式');
+          this.showGlobalToast('已退出登录');
         });
       return;
     }
@@ -1213,43 +1336,39 @@ export class UIManager {
       <div class="modal-backdrop" data-close-overlay="1">
         <div class="modal-card" onclick="event.stopPropagation()">
           <div class="modal-head">
-            <div class="modal-title">☁ 云端账号</div>
+            <div class="modal-title">☁ 云存档账号</div>
             <button class="modal-close" data-action="close-auth">✕</button>
           </div>
 
           <div class="modal-tabs">
-            <button class="modal-tab ${!isReg ? 'active' : ''}" data-auth-tab="login">登录账号</button>
-            <button class="modal-tab ${isReg ? 'active' : ''}" data-auth-tab="register">注册新账号</button>
+            <button class="modal-tab ${!isReg ? 'active' : ''}" data-auth-tab="login">登录</button>
+            <button class="modal-tab ${isReg ? 'active' : ''}" data-auth-tab="register">注册</button>
           </div>
 
-          <form id="auth-form" style="display:flex;flex-direction:column;gap:9px;">
+          <form id="auth-form" style="display:flex;flex-direction:column;gap:8px;">
             <div class="form-field">
-              <label for="auth-username">用户名 (3-20位字母/数字/下划线)</label>
-              <input id="auth-username" class="form-input" type="text" required minlength="3" maxlength="20" pattern="[a-zA-Z0-9_]{3,20}" placeholder="如 neon_hunter" autocomplete="username" />
+              <label for="auth-username">用户名</label>
+              <input id="auth-username" class="form-input" type="text" required minlength="3" maxlength="20" pattern="[a-zA-Z0-9_]{3,20}" placeholder="3-20位字母/数字" autocomplete="username" />
             </div>
             ${
               isReg
                 ? `
                 <div class="form-field">
-                  <label for="auth-display">展示昵称 (显示在全服排行榜)</label>
-                  <input id="auth-display" class="form-input" type="text" required minlength="1" maxlength="20" placeholder="如 赛博剑圣" />
+                  <label for="auth-display">榜单昵称</label>
+                  <input id="auth-display" class="form-input" type="text" required minlength="1" maxlength="20" placeholder="排行榜显示名" />
                 </div>
                 `
                 : ''
             }
             <div class="form-field">
-              <label for="auth-password">密码 (至少 6 位)</label>
-              <input id="auth-password" class="form-input" type="password" required minlength="6" placeholder="请输入密码" autocomplete="${isReg ? 'new-password' : 'current-password'}" />
+              <label for="auth-password">密码</label>
+              <input id="auth-password" class="form-input" type="password" required minlength="6" placeholder="至少6位" autocomplete="${isReg ? 'new-password' : 'current-password'}" />
             </div>
 
             ${this.authError ? `<div class="form-error">${escapeHtml(this.authError)}</div>` : ''}
 
-            <div style="font-size:11px;color:var(--text-muted);">
-              登录/注册后将自动无损合并当前游客装备与天赋进度至 Cloudflare D1 云端。
-            </div>
-
             <button class="btn-neon" type="submit" ${this.authBusy ? 'disabled' : ''}>
-              ${this.authBusy ? '连接云端中...' : isReg ? '注册并同步存档' : '登录并同步存档'}
+              ${this.authBusy ? '连接中...' : isReg ? '注册并同步' : '登录并同步'}
             </button>
           </form>
         </div>
@@ -1294,19 +1413,16 @@ export class UIManager {
         saveLocalSave(this.save);
         await apiClient.syncSave(this.save);
         this.isCloudSynced = true;
-        this.syncStatusText = '云端已同步';
         this.authModalOpen = false;
         this.authBusy = false;
         this.renderOverlayModals();
         this.renderLobby();
         this.engine.audio.playJackpot();
-        this.showGlobalToast(`欢迎回来，${res.user.displayName}！云存档已合并同步`);
+        this.showGlobalToast(`欢迎，${res.user.displayName}！`);
       } catch (err) {
         this.authBusy = false;
         this.authError =
-          err instanceof ApiHttpError
-            ? err.message
-            : '登录失败，请检查网络或账号密码';
+          err instanceof ApiHttpError ? err.message : '连接失败，请检查账号密码';
         this.renderAuthModal();
       }
     });
@@ -1329,17 +1445,15 @@ export class UIManager {
 
     let bodyHtml = '';
     if (this.leaderboardLoading) {
-      bodyHtml = `<div class="empty-state">正在拉取全服战报...</div>`;
+      bodyHtml = `<div class="empty-state">加载中...</div>`;
     } else if (!data || data.entries.length === 0) {
-      bodyHtml = `<div class="empty-state">暂无上榜记录，快去打一局抢占榜首吧！</div>`;
+      bodyHtml = `<div class="empty-state">暂无记录</div>`;
     } else {
       bodyHtml = data.entries
         .map((e) => {
           const medal =
             e.rank === 1 ? '🥇' : e.rank === 2 ? '🥈' : e.rank === 3 ? '🥉' : `#${e.rank}`;
           const topCls = e.rank <= 3 ? `top-${e.rank}` : '';
-          const biomeName =
-            BIOMES[e.biome as keyof typeof BIOMES]?.name ?? e.biome;
           const charName =
             CHARACTERS[e.characterId as keyof typeof CHARACTERS]?.name ?? e.characterId;
           return `
@@ -1348,7 +1462,7 @@ export class UIManager {
               <div class="lb-main">
                 <div class="lb-name">${escapeHtml(e.displayName)}</div>
                 <div class="lb-meta">
-                  T${e.tier} · ${escapeHtml(charName)} · ${escapeHtml(biomeName)} · Lv.${e.levelReached} · ${formatNumber(e.kills)}杀 · ${formatTime(e.durationSec)}
+                  T${e.tier} · ${escapeHtml(charName)} · Lv.${e.levelReached} · ☠${formatNumber(e.kills)} · ${formatTime(e.durationSec)}
                 </div>
               </div>
               <div class="lb-score">${formatNumber(e.score)}</div>
@@ -1362,7 +1476,7 @@ export class UIManager {
       data && data.myBest
         ? `
         <div class="lb-my-best">
-          <span>我的最佳：<strong>#${data.myBest.rank}</strong> · ${escapeHtml(data.myBest.displayName)}</span>
+          <span>我的最佳 <strong>#${data.myBest.rank}</strong></span>
           <strong class="mono" style="color:var(--neon-gold);font-size:14px;">${formatNumber(data.myBest.score)}</strong>
         </div>
         `
@@ -1372,18 +1486,18 @@ export class UIManager {
       <div class="modal-backdrop" data-close-overlay="1">
         <div class="modal-card" onclick="event.stopPropagation()">
           <div class="modal-head">
-            <div class="modal-title">🏆 全服积分排行榜</div>
+            <div class="modal-title">🏆 排行榜</div>
             <button class="modal-close" data-action="close-lb">✕</button>
           </div>
 
           <div class="modal-tabs">
-            <button class="modal-tab ${isEndless ? 'active' : ''}" data-lb-mode="endless">∞ 无尽冲榜</button>
-            <button class="modal-tab ${!isEndless ? 'active' : ''}" data-lb-mode="stage">🎯 随机闯关榜</button>
+            <button class="modal-tab ${isEndless ? 'active' : ''}" data-lb-mode="endless">∞ 无尽榜</button>
+            <button class="modal-tab ${!isEndless ? 'active' : ''}" data-lb-mode="stage">🎯 闯关榜</button>
           </div>
 
           ${
             data?.offline
-              ? `<div class="offline-banner">⚡ 当前为本地离线排行榜（连接云端 Worker 后自动切换全服实时榜）</div>`
+              ? `<div class="offline-banner">⚡ 本地离线榜</div>`
               : ''
           }
 
@@ -1474,21 +1588,24 @@ export class UIManager {
 
   private mountBattleHud(): void {
     const ch = CHARACTERS[this.save.selectedCharacter];
+    const vfxMode = this.getVfxMode();
+    const isMuted = this.engine.isMuted();
+
     this.hudLayer.innerHTML = `
       <div class="battle-hud">
         <div class="hud-xp-wrap">
           <div class="hud-xp-fill" id="hud-xp-fill"></div>
           <div class="hud-xp-label">
             <span class="mono" id="hud-level">LV.1</span>
-            <span class="mono" id="hud-xp-text">0 / 10</span>
+            <span class="mono" id="hud-xp-text">0/10</span>
           </div>
         </div>
 
         <div class="hud-top-bar">
           <div class="hud-stat-cluster">
-            <div class="hud-score-pill">
-              <span style="font-size:10px;color:var(--text-secondary);">SCORE</span>
-              <span class="hud-score-val mono" id="hud-score">0</span>
+            <div class="hud-score-pill mono">
+              <span>🏆</span>
+              <span class="hud-score-val" id="hud-score">0</span>
             </div>
             <div class="hud-mini-stats mono">
               <span id="hud-kills">☠ 0</span>
@@ -1501,7 +1618,17 @@ export class UIManager {
             <div class="hud-biome-chip" id="hud-biome">霓虹废墟</div>
           </div>
 
-          <button class="hud-pause-btn" id="hud-pause-btn" aria-label="暂停">⏸</button>
+          <div class="hud-controls">
+            <button
+              class="hud-vfx-btn"
+              id="hud-vfx-btn"
+              data-vfx-mode="${vfxMode}"
+              aria-label="切换特效清晰度"
+              title="切换特效清晰度"
+            >${VFX_MODE_META[vfxMode].short}</button>
+            <button class="hud-ctrl-btn" id="hud-mute-btn" aria-label="音效">${isMuted ? '🔇' : '🔊'}</button>
+            <button class="hud-ctrl-btn" id="hud-pause-btn" aria-label="暂停">⏸</button>
+          </div>
         </div>
 
         <div class="hud-hp-row">
@@ -1518,7 +1645,7 @@ export class UIManager {
 
         <div class="hud-objective" id="hud-objective" style="display:none;">
           <div class="hud-objective-head">
-            <span id="hud-obj-title">动态事件</span>
+            <span id="hud-obj-title">事件</span>
             <span class="mono" id="hud-obj-timer">30s</span>
           </div>
           <div class="hud-objective-bar">
@@ -1546,13 +1673,13 @@ export class UIManager {
         <div class="hud-toast-stack" id="hud-toast-stack"></div>
 
         <div class="hud-overdrive-wrap">
+          <div class="overdrive-tip" id="hud-od-tip" style="display:none;">点我暴走!</div>
           <button class="overdrive-btn" id="hud-overdrive-btn" style="--od-pct: 0">
             <div class="overdrive-inner">
               <span class="overdrive-icon" id="hud-od-icon">${ch.icon}</span>
               <span class="overdrive-text mono" id="hud-od-text">0%</span>
             </div>
           </button>
-          <span class="overdrive-hint">大招 [SPACE]</span>
         </div>
       </div>
     `;
@@ -1569,6 +1696,8 @@ export class UIManager {
       goldText: q('hud-gold'),
       timerText: q('hud-timer'),
       biomeChip: q('hud-biome'),
+      vfxBtn: q<HTMLButtonElement>('hud-vfx-btn'),
+      muteBtn: q<HTMLButtonElement>('hud-mute-btn'),
       hpFill: q('hud-hp-fill'),
       hpText: q('hud-hp-text'),
       weaponsRow: q('hud-weapons'),
@@ -1585,11 +1714,30 @@ export class UIManager {
       comboWrap: q('hud-combo'),
       comboNum: q('hud-combo-num'),
       comboLabel: q('hud-combo-label'),
+      overdriveTip: q('hud-od-tip'),
       overdriveBtn: q<HTMLButtonElement>('hud-overdrive-btn'),
       overdriveIcon: q('hud-od-icon'),
       overdriveText: q('hud-od-text'),
       toastStack: q('hud-toast-stack'),
     };
+
+    const vfxBtn = this.hudRefs.vfxBtn;
+    vfxBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    vfxBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = this.cycleVfxMode();
+      this.pushBattleToast(VFX_MODE_META[next].label);
+    });
+
+    const muteBtn = this.hudRefs.muteBtn;
+    muteBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    muteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const muted = this.engine.toggleMute();
+      this.save.muted = muted;
+      this.persistSave(false);
+      muteBtn.textContent = muted ? '🔇' : '🔊';
+    });
 
     const pauseBtn = q<HTMLButtonElement>('hud-pause-btn');
     pauseBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -1602,6 +1750,10 @@ export class UIManager {
     odBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
+      this.overdriveTipDismissed = true;
+      if (this.hudRefs) {
+        this.hudRefs.overdriveTip.style.display = 'none';
+      }
       this.engine.triggerOverdrive();
     });
   }
@@ -1617,7 +1769,7 @@ export class UIManager {
     }
     setTimeout(() => {
       el.remove();
-    }, 2600);
+    }, 2200);
   }
 
   private updateHud(snap: HudSnapshot): void {
@@ -1631,7 +1783,7 @@ export class UIManager {
     const xpPct = Math.max(0, Math.min(100, (snap.xp / Math.max(1, snap.xpToNext)) * 100));
     r.xpFill.style.width = `${xpPct.toFixed(1)}%`;
     r.levelText.textContent = `LV.${snap.level}`;
-    r.xpText.textContent = `${Math.floor(snap.xp)} / ${Math.floor(snap.xpToNext)}`;
+    r.xpText.textContent = `${Math.floor(snap.xp)}/${Math.floor(snap.xpToNext)}`;
 
     r.scoreVal.textContent = formatNumber(snap.score);
     r.killsText.textContent = `☠ ${formatNumber(snap.kills)}`;
@@ -1647,7 +1799,7 @@ export class UIManager {
     const biomeName = BIOMES[snap.biome]?.name ?? snap.biome;
     r.biomeChip.textContent =
       snap.mode === 'endless'
-        ? `${biomeName} · 跃迁 ${snap.biomeShiftCount}`
+        ? `${biomeName} · #${snap.biomeShiftCount + 1}`
         : `${biomeName} · T${snap.tier}`;
 
     const hpPct = Math.max(0, Math.min(100, (snap.hp / Math.max(1, snap.maxHp)) * 100));
@@ -1715,7 +1867,12 @@ export class UIManager {
     }
 
     // Dramatic boss/warning banner
-    if (snap.bannerText && (snap.bannerText.includes('BOSS') || snap.bannerText.includes('警告') || snap.bannerText.includes('OMEGA'))) {
+    if (
+      snap.bannerText &&
+      (snap.bannerText.includes('BOSS') ||
+        snap.bannerText.includes('警告') ||
+        snap.bannerText.includes('OMEGA'))
+    ) {
       if (this.lastBannerText !== snap.bannerText) {
         this.lastBannerText = snap.bannerText;
       }
@@ -1731,7 +1888,7 @@ export class UIManager {
       r.comboNum.textContent = String(snap.combo);
       const isFever = snap.combo >= 30;
       r.comboNum.classList.toggle('fever', isFever);
-      r.comboLabel.textContent = isFever ? 'FEVER 狂热!' : 'COMBO';
+      r.comboLabel.textContent = isFever ? 'FEVER!' : 'COMBO';
       if (snap.combo > this.lastComboSeen) {
         r.comboNum.classList.remove('pop');
         void r.comboNum.offsetWidth;
@@ -1743,76 +1900,180 @@ export class UIManager {
       this.lastComboSeen = 0;
     }
 
-    // Overdrive button
+    // Overdrive button + first-time 100% pulsing tooltip
     const odPct = Math.max(0, Math.min(100, snap.overdriveCharge * 100));
     r.overdriveBtn.style.setProperty('--od-pct', odPct.toFixed(1));
     const isReady = !snap.overdriveActive && snap.overdriveCharge >= 0.999;
     r.overdriveBtn.classList.toggle('ready', isReady);
     r.overdriveBtn.classList.toggle('active', snap.overdriveActive);
+
     if (snap.overdriveActive) {
+      this.overdriveTipDismissed = true;
+      r.overdriveTip.style.display = 'none';
       r.overdriveText.textContent = `${snap.overdriveRemainingSec.toFixed(1)}s`;
     } else if (isReady) {
       r.overdriveText.textContent = '暴走!';
+      r.overdriveTip.style.display = this.overdriveTipDismissed ? 'none' : 'block';
     } else {
+      r.overdriveTip.style.display = 'none';
       r.overdriveText.textContent = `${Math.floor(odPct)}%`;
     }
   }
 
   // =========================================================================
-  // LEVEL-UP 3-CHOICE MODAL
+  // LEVEL-UP 3-CHOICE MODAL (0.5-Second Instant Decision)
   // =========================================================================
+
+  private buildLevelDotsHtml(choice: UpgradeChoice): string {
+    if (choice.isLimitBreak || choice.kind === 'consumable') return '';
+    const maxDots = choice.kind === 'passive' ? 5 : 6;
+    const cur = Math.max(0, choice.currentLevel);
+    const next = Math.max(cur, choice.nextLevel);
+
+    const dots: string[] = [];
+    for (let i = 1; i <= maxDots; i++) {
+      const isEvoStar = choice.kind !== 'passive' && i === 6;
+      let cls = 'lv-dot';
+      if (i <= cur) cls += ' filled';
+      else if (i <= next) cls += isEvoStar ? ' next evo' : ' next';
+      if (isEvoStar) cls += ' star';
+      dots.push(`<span class="${cls}"></span>`);
+    }
+    return `<span class="lv-dots" aria-hidden="true">${dots.join('')}</span>`;
+  }
+
+  private buildChoiceStatLine(choice: UpgradeChoice): string {
+    if (choice.isEvolution && choice.weaponId) {
+      return WEAPONS[choice.weaponId].evolvedDescription;
+    }
+
+    if (choice.kind === 'weapon' && choice.weaponId) {
+      const w = WEAPONS[choice.weaponId];
+      if (choice.isNew) {
+        return w.description;
+      }
+      const curLv = Math.max(1, choice.currentLevel);
+      const nextLv = Math.min(w.maxLevel, choice.nextLevel);
+      const curDmg = w.baseDamage + (curLv - 1) * w.damagePerLevel;
+      const nextDmg = w.baseDamage + (nextLv - 1) * w.damagePerLevel;
+      const dmgPct = Math.max(1, Math.round(((nextDmg - curDmg) / Math.max(1, curDmg)) * 100));
+
+      const parts: string[] = [`伤害+${dmgPct}%`];
+
+      const curProj = w.projectilesPerLevel[curLv - 1] ?? w.baseProjectiles;
+      const nextProj = w.projectilesPerLevel[nextLv - 1] ?? curProj;
+      if (nextProj > curProj) {
+        parts.push(`弹道+${nextProj - curProj}`);
+      } else {
+        const curArea = w.baseArea + (curLv - 1) * w.areaPerLevel;
+        const areaPct = Math.round((w.areaPerLevel / Math.max(1, curArea)) * 100);
+        if (areaPct > 0) parts.push(`范围+${areaPct}%`);
+      }
+
+      const cdPct = Math.round((1 - w.cooldownScalePerLevel) * 100);
+      if (cdPct > 0 && parts.length < 3) {
+        parts.push(`冷却-${cdPct}%`);
+      }
+
+      return parts.join(' · ');
+    }
+
+    if (choice.kind === 'passive' && choice.passiveId) {
+      const p = PASSIVES[choice.passiveId];
+      if (choice.passiveId === 'multishot_amp') {
+        return choice.nextLevel >= 5 ? '全武器弹道 +1（满级总计+2）' : '全武器弹道 +1 · 伤害+4%';
+      }
+      return p.description;
+    }
+
+    if (choice.isLimitBreak && choice.bonusAffix) {
+      return choice.bonusAffix.label;
+    }
+
+    return choice.description;
+  }
+
+  private buildEvoPairBadgeHtml(
+    choice: UpgradeChoice,
+    ownedWeaponIds: Set<string>,
+    ownedPassiveIds: Set<string>,
+  ): string {
+    if (choice.isEvolution) {
+      return `<span class="evo-pair-badge evo-ready">⚡ 超武成型</span>`;
+    }
+
+    if (choice.kind === 'weapon' && choice.weaponId) {
+      const reqId = WEAPONS[choice.weaponId].evolutionPassive;
+      const req = PASSIVES[reqId];
+      const owned = ownedPassiveIds.has(reqId);
+      return `<span class="evo-pair-badge ${owned ? 'owned' : ''}">配对 ${req.icon}${escapeHtml(req.name)}${owned ? '✓' : ''}</span>`;
+    }
+
+    if (choice.kind === 'passive' && choice.passiveId) {
+      const wIds = getWeaponsUsingPassive(choice.passiveId);
+      if (wIds.length === 0) return '';
+      const ownedWId = wIds.find((id) => ownedWeaponIds.has(id));
+      const targetId = ownedWId ?? wIds[0];
+      const w = WEAPONS[targetId];
+      const owned = Boolean(ownedWId);
+      return `<span class="evo-pair-badge ${owned ? 'owned' : ''}">配对 ${w.icon}${escapeHtml(w.name)}${owned ? '✓' : ''}</span>`;
+    }
+
+    return '';
+  }
 
   private showLevelUpModal(choices: UpgradeChoice[]): void {
     this.pendingChoices = choices;
+    const snap = this.engine.getHudSnapshot();
+    const ownedWeaponIds = new Set<string>(snap.weapons.map((w) => w.id));
+    const ownedPassiveIds = new Set<string>(snap.passives.map((p) => p.id));
+
     const cardsHtml = choices
       .map((c, idx) => {
         const synMeta = c.synergyTag ? SYNERGY_META[c.synergyTag] : null;
-        const badges: string[] = [];
+
+        let typeBadgeHtml = '';
         if (c.isEvolution) {
-          badges.push(`<span class="badge-evo">⚡ 超武进化</span>`);
+          typeBadgeHtml = `<span class="badge-evo">⚡超武</span>`;
         } else if (c.isLimitBreak) {
-          badges.push(`<span class="badge-limit">✦ 突破强化</span>`);
+          typeBadgeHtml = `<span class="badge-limit">✦突破</span>`;
         } else if (c.isNew) {
-          badges.push(`<span class="badge-new">NEW</span>`);
+          typeBadgeHtml = `<span class="badge-new">新</span>`;
         } else if (c.nextLevel > 0) {
-          badges.push(`<span class="badge-lv mono">LV.${c.currentLevel}→${c.nextLevel}</span>`);
+          typeBadgeHtml = `<span class="badge-lv mono">Lv.${c.currentLevel}→${c.nextLevel}</span>`;
         }
 
-        if (synMeta) {
-          badges.push(
-            `<span class="tag-pill tag-${c.synergyTag}">${synMeta.icon} ${escapeHtml(synMeta.name)}</span>`,
-          );
-        }
+        const dotsHtml = this.buildLevelDotsHtml(c);
+        const statLine = this.buildChoiceStatLine(c);
+        const evoPairHtml = this.buildEvoPairBadgeHtml(c, ownedWeaponIds, ownedPassiveIds);
+        const showBonusPill =
+          Boolean(c.bonusAffix) && !c.isLimitBreak && c.bonusAffix!.label !== statLine;
 
-        if (c.evolutionHint && !c.isEvolution) {
-          badges.push(`<span class="badge-evo">⚡ 可合成超武</span>`);
-        }
-
-        const rar = RARITIES[c.rarity];
         return `
           <button
             class="upgrade-card rarity-${c.rarity} rarity-border"
             data-choice-id="${escapeHtml(c.id)}"
           >
             <span class="upgrade-key">${idx + 1}</span>
-            <div class="upgrade-icon-box">${c.icon}</div>
+            <div class="upgrade-left">
+              <div class="upgrade-icon-box">${c.icon}</div>
+              ${typeBadgeHtml}
+            </div>
             <div class="upgrade-info">
               <div class="upgrade-top-line">
                 <span class="upgrade-name">${escapeHtml(c.title)}</span>
-                <span class="rarity-badge rarity-${c.rarity}">${escapeHtml(rar.name)}</span>
+                ${synMeta ? `<span class="tag-pill tag-${c.synergyTag}">${synMeta.icon}</span>` : ''}
+                ${dotsHtml}
               </div>
-              <div class="upgrade-top-line">${badges.join('')}</div>
-              <div class="upgrade-desc">${escapeHtml(c.description)}</div>
-              ${
-                c.evolutionHint && !c.isEvolution
-                  ? `<div style="font-size:10.5px;color:var(--neon-gold);">进化路线：${escapeHtml(c.evolutionHint)}</div>`
-                  : ''
-              }
-              ${
-                c.bonusAffix
-                  ? `<div class="upgrade-bonus">✦ 品质附魔：${escapeHtml(c.bonusAffix.label)}</div>`
-                  : ''
-              }
+              <div class="upgrade-stat-line">${escapeHtml(statLine)}</div>
+              <div class="upgrade-bottom-line">
+                ${
+                  showBonusPill
+                    ? `<span class="upgrade-bonus-pill">✦ ${escapeHtml(c.bonusAffix!.label)}</span>`
+                    : '<span></span>'
+                }
+                ${evoPairHtml}
+              </div>
             </div>
           </button>
         `;
@@ -1823,8 +2084,8 @@ export class UIManager {
       <div class="modal-backdrop">
         <div class="modal-card">
           <div class="modal-head">
-            <div class="modal-title" style="color:var(--neon-cyan);">⬆ 等级提升 · 选择强化</div>
-            <span style="font-size:11px;color:var(--text-muted);">快捷键 1 / 2 / 3</span>
+            <div class="modal-title" style="color:var(--neon-cyan);">⬆ 升级选一</div>
+            <span class="mono" style="font-size:11px;color:var(--text-muted);">1 / 2 / 3</span>
           </div>
           <div class="upgrade-list">${cardsHtml}</div>
         </div>
@@ -1864,9 +2125,8 @@ export class UIManager {
 
     const totalCells = 12;
     const fillerIcons = ['⚔', '⚡', '🚀', '🪙', '🛡', '💠', '🔥', '❄', '🛸', '🟣', '⚙', '🧲'];
-    const fillerNames = ['脉冲刃', '天雷', '飞弹', '金币', '护甲', '核心', '霰弹', '冰锥', '蜂群', '重力', '锯盘', '磁力'];
+    const fillerNames = ['斩刃', '天雷', '飞弹', '金币', '护甲', '核心', '霰弹', '冰锥', '蜂群', '重力', '锯盘', '磁力'];
 
-    // Assign winning cell indices evenly around the 12-cell grid
     const winnerIndices: number[] = [];
     const step = Math.floor(totalCells / Math.max(1, reward.items.length));
     for (let i = 0; i < reward.items.length; i++) {
@@ -1890,8 +2150,8 @@ export class UIManager {
       <div class="modal-backdrop">
         <div class="modal-card chest-modal-card">
           <div class="modal-head">
-            <div class="modal-title" style="color:var(--neon-gold);">🎁 补给空投 · ${reward.slotCount}连抽转盘</div>
-            <span class="rarity-badge rarity-legendary">🪙 +${formatNumber(reward.totalGold)}</span>
+            <div class="modal-title" style="color:var(--neon-gold);">🎁 空投 ${reward.slotCount}连抽</div>
+            <span class="rarity-badge rarity-legendary mono">🪙 +${formatNumber(reward.totalGold)}</span>
           </div>
 
           <div class="roulette-grid" id="roulette-grid">${cellsHtml}</div>
@@ -1901,8 +2161,8 @@ export class UIManager {
           </div>
 
           <div class="action-row">
-            <button class="btn-ghost" id="chest-skip-btn">⏭ 跳过动画</button>
-            <button class="btn-neon btn-gold" id="chest-claim-btn" disabled>收下全部</button>
+            <button class="btn-ghost" id="chest-skip-btn">⏭ 跳过</button>
+            <button class="btn-neon btn-gold" id="chest-claim-btn" disabled>收下</button>
           </div>
         </div>
       </div>
@@ -1914,12 +2174,11 @@ export class UIManager {
     skipBtn?.addEventListener('click', () => this.finishChestRouletteNow());
     claimBtn?.addEventListener('click', () => this.closeChestModal());
 
-    // Start animated neon light chase
     const cells = Array.from(
       this.modalLayer.querySelectorAll<HTMLElement>('.roulette-cell'),
     );
     let currentCell = 0;
-    let totalSteps = 18 + winnerIndices[winnerIndices.length - 1];
+    const totalSteps = 18 + winnerIndices[winnerIndices.length - 1];
     let stepCount = 0;
     const revealedWinners = new Set<number>();
 
@@ -1934,7 +2193,6 @@ export class UIManager {
       const progress = stepCount / Math.max(1, totalSteps);
       this.engine.audio.playRouletteTick(0.85 + progress * 0.7);
 
-      // Reveal winners progressively near the end of the chase
       const revealSlot = Math.floor(
         ((stepCount - 8) / Math.max(1, totalSteps - 8)) * winnerIndices.length,
       );
@@ -1977,10 +2235,10 @@ export class UIManager {
     const row = document.createElement('div');
     row.className = `chest-reward-row ${isEvo ? 'evo' : ''} rarity-${item.rarity}`;
     row.innerHTML = `
-      <span style="font-size:22px;">${item.icon}</span>
+      <span style="font-size:20px;">${item.icon}</span>
       <div style="flex:1;min-width:0;">
-        <div style="font-weight:900;font-size:13.5px;" class="rarity-text">
-          ${isEvo ? '⚡ 超武觉醒 · ' : ''}${escapeHtml(item.title)}
+        <div style="font-weight:900;font-size:13px;" class="rarity-text">
+          ${isEvo ? '⚡ ' : ''}${escapeHtml(item.title)}
         </div>
         <div style="font-size:11px;color:var(--text-secondary);">${escapeHtml(item.subtitle)}</div>
       </div>
@@ -2037,36 +2295,40 @@ export class UIManager {
 
   private showPauseModal(): void {
     const snap = this.engine.getHudSnapshot();
-    const gearStats = computeGearStats(this.save.equipped);
-    const weaponsText = snap.weapons
-      .map((w) => `${w.icon}${w.name}${w.evolved ? '(★超武)' : ` Lv.${w.level}`}`)
-      .join(' · ');
-    const aspectsText =
-      gearStats.legendaryAspects.length > 0
-        ? gearStats.legendaryAspects
-            .map((a) => `${LEGENDARY_ASPECTS[a].icon}${LEGENDARY_ASPECTS[a].name}`)
-            .join(' · ')
-        : '无';
+    const vfxMode = this.getVfxMode();
+
+    const weaponChips = snap.weapons
+      .map(
+        (w) => `
+        <span class="pause-chip ${w.evolved ? 'evolved' : ''}">
+          ${w.icon} ${escapeHtml(w.name)} <strong>${w.evolved ? '★' : `Lv.${w.level}`}</strong>
+        </span>
+      `,
+      )
+      .join('');
 
     this.modalLayer.innerHTML = `
       <div class="modal-backdrop">
         <div class="modal-card">
           <div class="modal-head">
-            <div class="modal-title">⏸ 战斗暂停</div>
-            <span class="mono" style="font-size:12px;color:var(--neon-cyan);">${formatTime(snap.elapsedSec)}</span>
+            <div class="modal-title">⏸ 暂停</div>
+            <span class="mono" style="font-size:13px;color:var(--neon-cyan);">${formatTime(snap.elapsedSec)}</span>
           </div>
 
-          <div class="glass-panel" style="padding:10px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
-            <div><strong>当前武装：</strong>${escapeHtml(weaponsText || '无')}</div>
-            <div><strong>传奇特效：</strong><span style="color:var(--neon-gold);">${escapeHtml(aspectsText)}</span></div>
-            <div><strong>关卡种子：</strong><span class="mono">${escapeHtml(snap.stageSeed)}</span></div>
-          </div>
+          ${
+            weaponChips
+              ? `<div class="pause-loadout-wrap">${weaponChips}</div>`
+              : ''
+          }
 
-          <button class="btn-neon" data-action="resume-run">▶ 继续收割</button>
+          <button class="btn-neon" data-action="resume-run">▶ 继续割草</button>
+
           <div class="action-row">
+            <button class="btn-ghost" data-action="pause-vfx">${VFX_MODE_META[vfxMode].label}</button>
             <button class="btn-ghost" data-action="pause-mute">${this.engine.isMuted() ? '🔇 音效：关' : '🔊 音效：开'}</button>
-            <button class="btn-danger" data-action="abandon-run">🏳 结算撤离</button>
           </div>
+
+          <button class="btn-danger btn-sm" style="width:100%;" data-action="abandon-run">🏳 结算撤离</button>
         </div>
       </div>
     `;
@@ -2076,11 +2338,21 @@ export class UIManager {
       ?.addEventListener('click', () => this.engine.resume());
 
     this.modalLayer
+      .querySelector('[data-action="pause-vfx"]')
+      ?.addEventListener('click', () => {
+        this.cycleVfxMode();
+        this.showPauseModal();
+      });
+
+    this.modalLayer
       .querySelector('[data-action="pause-mute"]')
       ?.addEventListener('click', () => {
         const muted = this.engine.toggleMute();
         this.save.muted = muted;
         this.persistSave(false);
+        if (this.hudRefs) {
+          this.hudRefs.muteBtn.textContent = muted ? '🔇' : '🔊';
+        }
         this.showPauseModal();
       });
 
@@ -2099,7 +2371,6 @@ export class UIManager {
     this.lastSummary = summary;
     this.lastScoreSubmit = null;
 
-    // Persist rewards & gear drops into SaveData
     this.save.gold += summary.goldEarned;
     this.save.cores += summary.coresEarned;
     this.save.totalKills += summary.kills;
@@ -2121,7 +2392,6 @@ export class UIManager {
     this.persistSave(true);
     this.renderResultModal(summary, null);
 
-    // Submit score asynchronously and update Rank badge once returned
     const submitRes = await apiClient.submitScore({
       runId: this.currentRunId,
       mode: summary.mode,
@@ -2163,7 +2433,7 @@ export class UIManager {
           <div class="dmg-bar-row">
             <div class="dmg-bar-top">
               <span>${w.icon} ${escapeHtml(w.name)}${w.evolved ? ' ★' : ` Lv.${w.level}`}</span>
-              <span class="mono">${formatNumber(w.damageDealt)} (${pct}%)</span>
+              <span class="mono">${pct}%</span>
             </div>
             <div class="dmg-bar-track">
               <div class="dmg-bar-fill" style="width:${Math.max(3, pct)}%"></div>
@@ -2175,11 +2445,11 @@ export class UIManager {
 
     const lootHtml =
       summary.droppedGear.length === 0
-        ? `<div class="empty-state" style="padding:8px;">本局未掉落装备</div>`
+        ? `<div class="empty-state" style="padding:8px;">无装备掉落</div>`
         : summary.droppedGear
             .map((item) => {
               const slotDef = GEAR_SLOTS[item.slot];
-              const rar = RARITIES[item.rarity];
+              const mainChip = formatAffixChip(item.mainStat.id, item.mainStat.value);
               return `
                 <button
                   class="loot-card rarity-${item.rarity} rarity-border"
@@ -2188,7 +2458,7 @@ export class UIManager {
                   <span class="loot-card-icon">${slotDef.icon}</span>
                   <div class="loot-card-info">
                     <div class="loot-card-name rarity-text">${escapeHtml(item.name)}</div>
-                    <div class="loot-card-sub">${escapeHtml(rar.name)} · ${item.affixes.length}词条${item.legendaryAspect ? ' · ★传奇' : ''}</div>
+                    <div class="loot-card-sub">${escapeHtml(mainChip)}${item.legendaryAspect ? ' ★' : ''}</div>
                   </div>
                 </button>
               `;
@@ -2198,48 +2468,48 @@ export class UIManager {
     const rankBadgeHtml = scoreRes
       ? `
         <div style="display:flex;align-items:center;justify-content:center;gap:6px;margin-top:4px;flex-wrap:wrap;">
-          <span class="rarity-badge rarity-rare">${scoreRes.offline ? '本地榜' : '全服榜'} #${scoreRes.rank}</span>
-          ${scoreRes.isPersonalBest ? `<span class="rarity-badge rarity-legendary">🏆 新纪录!</span>` : ''}
+          <span class="rarity-badge rarity-rare">${scoreRes.offline ? '本地' : '全服'} #${scoreRes.rank}</span>
+          ${scoreRes.isPersonalBest ? `<span class="rarity-badge rarity-legendary">🏆 新纪录</span>` : ''}
         </div>
       `
-      : `<div style="font-size:11px;color:var(--text-muted);margin-top:4px;">正在上传战绩排名...</div>`;
+      : '';
 
     this.modalLayer.innerHTML = `
       <div class="modal-backdrop">
         <div class="modal-card">
           <div class="result-banner">
             <div class="result-title ${summary.victory ? 'victory' : 'gameover'}">
-              ${summary.victory ? '🏆 突围成功 · 胜利结算' : '💀 信号中断 · 战斗结算'}
+              ${summary.victory ? '🏆 突围胜利!' : '💀 战斗结束'}
             </div>
             <div class="result-score-big">${formatNumber(summary.score)}</div>
-            <div style="font-size:11px;color:var(--text-secondary);">
-              ${summary.mode === 'endless' ? '无尽模式' : `随机闯关 T${summary.tier}`} · 种子 ${escapeHtml(summary.stageSeed)} · 倍率 ×${summary.scoreBreakdown.multiplier.toFixed(2)}
+            <div class="mono" style="font-size:11px;color:var(--text-secondary);">
+              ${summary.mode === 'endless' ? '∞ 无尽' : `T${summary.tier}`} · ×${summary.scoreBreakdown.multiplier.toFixed(2)}
             </div>
             ${rankBadgeHtml}
           </div>
 
           <div class="modal-scroll">
             <div class="result-grid">
-              <div class="result-stat"><small>击杀数</small><strong>${formatNumber(summary.kills)}</strong></div>
-              <div class="result-stat"><small>存活时长</small><strong>${formatTime(summary.durationSec)}</strong></div>
-              <div class="result-stat"><small>最高连杀</small><strong>${formatNumber(summary.maxCombo)}</strong></div>
-              <div class="result-stat"><small>达到等级</small><strong>LV.${summary.levelReached}</strong></div>
-              <div class="result-stat"><small>获得金币</small><strong style="color:var(--neon-gold);">+${formatNumber(summary.goldEarned)}</strong></div>
-              <div class="result-stat"><small>获得晶核</small><strong style="color:var(--neon-cyan);">+${formatNumber(summary.coresEarned)}</strong></div>
+              <div class="result-stat"><small>☠ 击杀</small><strong>${formatNumber(summary.kills)}</strong></div>
+              <div class="result-stat"><small>⏱ 时长</small><strong>${formatTime(summary.durationSec)}</strong></div>
+              <div class="result-stat"><small>🔥 连杀</small><strong>${formatNumber(summary.maxCombo)}</strong></div>
+              <div class="result-stat"><small>⬆ 等级</small><strong>Lv.${summary.levelReached}</strong></div>
+              <div class="result-stat"><small>🪙 金币</small><strong style="color:var(--neon-gold);">+${formatNumber(summary.goldEarned)}</strong></div>
+              <div class="result-stat"><small>💠 晶核</small><strong style="color:var(--neon-cyan);">+${formatNumber(summary.coresEarned)}</strong></div>
             </div>
 
-            <div class="section-label"><span>武器伤害占比</span></div>
             <div class="dmg-bar-list">${dmgBarsHtml}</div>
 
-            <div class="section-label">
-              <span>战利品爆装 (${summary.droppedGear.length}件 · 点击查看/穿戴)</span>
-            </div>
-            <div class="loot-grid">${lootHtml}</div>
+            ${
+              summary.droppedGear.length > 0
+                ? `<div class="section-label"><span>🎁 战利品 (${summary.droppedGear.length})</span></div><div class="loot-grid">${lootHtml}</div>`
+                : ''
+            }
           </div>
 
           <div class="action-row">
             <button class="btn-neon" data-action="play-again">⚡ 再来一局</button>
-            <button class="btn-ghost" data-action="back-lobby">🏠 返回大厅</button>
+            <button class="btn-ghost" data-action="back-lobby">🏠 大厅</button>
           </div>
         </div>
       </div>
