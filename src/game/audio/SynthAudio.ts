@@ -71,11 +71,11 @@ export class SynthAudio {
       try {
         this.ctx = new Ctor();
         this.compressor = this.ctx.createDynamicsCompressor();
-        this.compressor.threshold.value = -14;
-        this.compressor.knee.value = 12;
-        this.compressor.ratio.value = 8;
-        this.compressor.attack.value = 0.003;
-        this.compressor.release.value = 0.12;
+        this.compressor.threshold.value = -12;
+        this.compressor.knee.value = 10;
+        this.compressor.ratio.value = 10;
+        this.compressor.attack.value = 0.002;
+        this.compressor.release.value = 0.11;
 
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = this.muted ? 0 : this.volume;
@@ -144,6 +144,35 @@ export class SynthAudio {
     return this.ctx;
   }
 
+  /**
+   * Tight sub-bass tactile punch (sine pitch drop ~95Hz -> 38Hz over 55-110ms)
+   * routed through masterGain -> DynamicsCompressorNode for clean physical impact.
+   */
+  private playSubThump(
+    ctx: AudioContext,
+    startTime: number,
+    startHz = 95,
+    endHz = 38,
+    durationSec = 0.075,
+    peakGain = 0.24,
+  ): void {
+    if (!this.masterGain) return;
+    const dur = Math.max(0.05, Math.min(0.12, durationSec));
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(startHz, startTime);
+    sub.frequency.exponentialRampToValueAtTime(Math.max(28, endHz), startTime + dur);
+
+    subGain.gain.setValueAtTime(0.001, startTime);
+    subGain.gain.linearRampToValueAtTime(peakGain, startTime + 0.003);
+    subGain.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+
+    sub.connect(subGain).connect(this.masterGain);
+    sub.start(startTime);
+    sub.stop(startTime + dur + 0.01);
+  }
+
   public playHit(isCrit = false): void {
     const ctx = this.canPlay(isCrit ? 'crit' : 'hit', isCrit ? 34 : 28);
     if (!ctx || !this.masterGain) return;
@@ -160,7 +189,7 @@ export class SynthAudio {
       osc.frequency.exponentialRampToValueAtTime(240, now + 0.11);
 
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.24, now + 0.006);
+      gain.gain.linearRampToValueAtTime(0.22, now + 0.006);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.115);
 
       // Add sharp metallic overtone
@@ -169,11 +198,14 @@ export class SynthAudio {
       ping.type = 'sine';
       ping.frequency.setValueAtTime(1480 + Math.random() * 220, now);
       ping.frequency.exponentialRampToValueAtTime(980, now + 0.08);
-      pingGain.gain.setValueAtTime(0.14, now);
+      pingGain.gain.setValueAtTime(0.13, now);
       pingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
       ping.connect(pingGain).connect(this.masterGain);
       ping.start(now);
       ping.stop(now + 0.09);
+
+      // Crisp tactile chest thump for crits
+      this.playSubThump(ctx, now, 95, 38, 0.072, 0.24);
     } else {
       osc.type = 'square';
       const base = 180 + Math.random() * 75;
@@ -181,8 +213,16 @@ export class SynthAudio {
       osc.frequency.exponentialRampToValueAtTime(70, now + 0.055);
 
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.11, now + 0.004);
+      gain.gain.linearRampToValueAtTime(0.1, now + 0.004);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+
+      // Subtle throttled low-end body on rapid normal hits
+      const nowMs = now * 1000;
+      const lastHitSub = this.lastPlayed.get('hit_sub') ?? -Infinity;
+      if (nowMs - lastHitSub >= 68) {
+        this.lastPlayed.set('hit_sub', nowMs);
+        this.playSubThump(ctx, now, 92, 42, 0.055, 0.095);
+      }
     }
 
     osc.connect(gain).connect(this.masterGain);
@@ -347,12 +387,22 @@ export class SynthAudio {
     const now = ctx.currentTime;
     const dur = 0.22 + clamped * 0.14;
 
+    // Tight tactile sub-bass transient punch
+    this.playSubThump(
+      ctx,
+      now,
+      95,
+      38,
+      Math.min(0.11, 0.068 + clamped * 0.022),
+      Math.min(0.32, 0.19 + clamped * 0.07),
+    );
+
     const sub = ctx.createOscillator();
     const subGain = ctx.createGain();
     sub.type = 'sine';
     sub.frequency.setValueAtTime(110 + clamped * 25, now);
     sub.frequency.exponentialRampToValueAtTime(28, now + dur);
-    subGain.gain.setValueAtTime(Math.min(0.42, 0.24 * clamped), now);
+    subGain.gain.setValueAtTime(Math.min(0.34, 0.2 * clamped), now);
     subGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
     sub.connect(subGain).connect(this.masterGain);
     sub.start(now);
@@ -562,13 +612,16 @@ export class SynthAudio {
     riser.start(now);
     riser.stop(now + 0.6);
 
-    // Impact drop
+    // Dual tactile sub-bass chest thump + sustained impact drop
+    this.playSubThump(ctx, now, 95, 38, 0.09, 0.28);
+    this.playSubThump(ctx, now + 0.085, 92, 36, 0.11, 0.3);
+
     const bass = ctx.createOscillator();
     const bassGain = ctx.createGain();
     bass.type = 'sine';
     bass.frequency.setValueAtTime(135, now + 0.06);
     bass.frequency.exponentialRampToValueAtTime(34, now + 0.45);
-    bassGain.gain.setValueAtTime(0.36, now + 0.06);
+    bassGain.gain.setValueAtTime(0.28, now + 0.06);
     bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
     bass.connect(bassGain).connect(this.masterGain);
     bass.start(now + 0.06);
@@ -582,6 +635,9 @@ export class SynthAudio {
     const now = ctx.currentTime;
     for (let i = 0; i < 3; i++) {
       const t = now + i * 0.26;
+      // Heartbeat sub-bass chest thump on each warning pulse
+      this.playSubThump(ctx, t, 95, 38, i === 2 ? 0.11 : 0.095, i === 2 ? 0.32 : 0.26);
+
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sawtooth';
@@ -594,7 +650,7 @@ export class SynthAudio {
       filter.frequency.value = 1100;
 
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.22, t + 0.02);
+      gain.gain.linearRampToValueAtTime(0.2, t + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.23);
 
       osc.connect(filter).connect(gain).connect(this.masterGain);
@@ -608,13 +664,16 @@ export class SynthAudio {
     if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
+    // Heavy sub-bass danger thump
+    this.playSubThump(ctx, now, 95, 38, 0.105, 0.34);
+
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(190, now);
     osc.frequency.exponentialRampToValueAtTime(52, now + 0.18);
 
-    gain.gain.setValueAtTime(0.26, now);
+    gain.gain.setValueAtTime(0.22, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
 
     osc.connect(gain).connect(this.masterGain);

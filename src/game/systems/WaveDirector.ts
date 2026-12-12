@@ -46,9 +46,12 @@ export interface WaveDirectorHost {
     damage: number,
     color: string,
     radius?: number,
+    options?: { homing?: boolean; life?: number },
   ): void;
   showBanner(text: string): void;
   onBossWarning(): void;
+  onBossSlam?(x: number, y: number): void;
+  onBossPhaseChange?(enemy: EnemyEntity, newPhase: 2 | 3): void;
   onDamagePlayer(amount: number, sourceX: number, sourceY: number): void;
 }
 
@@ -57,6 +60,7 @@ const MAX_ACTIVE_ENEMIES = 320;
 export class WaveDirector {
   private spawnTimer = 0.25;
   private triggeredEvents = new Set<string>();
+  private nextEndlessMiniSec = 95;
   private nextEndlessBossSec = 120;
   private nextEndlessRingSec = 150;
   private endlessBossCount = 0;
@@ -64,6 +68,7 @@ export class WaveDirector {
   public reset(): void {
     this.spawnTimer = 0.2;
     this.triggeredEvents.clear();
+    this.nextEndlessMiniSec = 95;
     this.nextEndlessBossSec = 120;
     this.nextEndlessRingSec = 150;
     this.endlessBossCount = 0;
@@ -79,21 +84,22 @@ export class WaveDirector {
       this.checkEndlessMilestones(host, elapsedSec);
     }
 
-    // 2. Continuous horde spawning
+    // 2. Continuous horde spawning (snappy early game, escalating mid-to-late pressure)
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0 && host.enemies.length < MAX_ACTIVE_ENEMIES) {
-      const timeFactor = 1 + elapsedSec / 70;
-      const baseInterval = Math.max(0.24, 1.05 / (timeFactor * stageConfig.spawnRateMultiplier));
+      const timeFactor = 1 + elapsedSec / 58;
+      const baseInterval = Math.max(0.2, 0.98 / (timeFactor * stageConfig.spawnRateMultiplier));
       this.spawnTimer = baseInterval;
 
       const batchSize = Math.min(
-        14,
-        Math.max(2, Math.floor((2 + elapsedSec / 45) * Math.sqrt(stageConfig.spawnRateMultiplier))),
+        16,
+        Math.max(2, Math.floor((2.2 + elapsedSec / 38) * Math.sqrt(stageConfig.spawnRateMultiplier))),
       );
 
       const favored = BIOMES[stageConfig.biome].favoredEnemies;
       const hpScale = this.computeTimeHpScale(stageConfig, elapsedSec, host.biomeShiftCount);
-      const dmgScale = stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 340);
+      const dmgScale =
+        stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 180 + host.biomeShiftCount * 0.14);
 
       for (let i = 0; i < batchSize; i++) {
         if (host.enemies.length >= MAX_ACTIVE_ENEMIES) break;
@@ -114,8 +120,9 @@ export class WaveDirector {
     }
 
     // 3. Update enemy AI, status effects, & boss telegraphed patterns
-    this.updateEnemiesAi(host, dt);
+    this.updateEnemiesAi(host, elapsedSec, dt);
     this.updateEnemyBullets(host, dt);
+    this.updateEnemyBeams(host);
     this.updateTelegraphs(host, dt);
   }
 
@@ -124,10 +131,13 @@ export class WaveDirector {
     elapsedSec: number,
     biomeShifts: number,
   ): number {
-    const ramp = config.mode === 'endless'
-      ? 1 + elapsedSec / 55 + biomeShifts * 0.45
-      : 1 + elapsedSec / 85;
-    return config.enemyHpMultiplier * ramp;
+    // Early 0-45s stays crisp & rewarding; mid-to-late curves meaningfully upward
+    const ramp =
+      config.mode === 'endless'
+        ? 1 + elapsedSec / 44 + Math.pow(elapsedSec / 118, 2.1) + biomeShifts * 0.65
+        : 1 + elapsedSec / 50 + Math.pow(elapsedSec / 135, 2.05);
+    const tierRamp = 1 + Math.max(0, config.tier - 1) * 0.12 * Math.min(1.5, elapsedSec / 180);
+    return config.enemyHpMultiplier * ramp * tierRamp;
   }
 
   private pickEnemyArchetype(
@@ -167,7 +177,7 @@ export class WaveDirector {
   private checkStageMilestones(host: WaveDirectorHost, elapsedSec: number): void {
     const { player, stageConfig, rng } = host;
     const hpScale = this.computeTimeHpScale(stageConfig, elapsedSec, 0);
-    const dmgScale = stageConfig.enemyDamageMultiplier;
+    const dmgScale = stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 180);
 
     // 1:00 Mini-Boss
     if (elapsedSec >= 60 && !this.triggeredEvents.has('stage_miniboss_60')) {
@@ -186,8 +196,27 @@ export class WaveDirector {
     // 1:45 120+ Fragile Glow-Bug Encirclement Ring!
     if (elapsedSec >= 105 && !this.triggeredEvents.has('stage_ring_105')) {
       this.triggeredEvents.add('stage_ring_105');
-      this.spawnEncirclementRing(host, 124, hpScale * 0.36);
+      this.spawnEncirclementRing(host, 124, hpScale * 0.34);
       host.showBanner('💥 荧光虫潮合围！尽情收割！');
+    }
+
+    // 2:20 Mid-Stage Vanguard Elite for higher mid-game tension
+    if (elapsedSec >= 140 && !this.triggeredEvents.has('stage_vanguard_140')) {
+      this.triggeredEvents.add('stage_vanguard_140');
+      const ang = rng.range(0, Math.PI * 2);
+      host.spawnEnemy(
+        'mini_boss',
+        player.x + Math.cos(ang) * 420,
+        player.y + Math.sin(ang) * 420,
+        {
+          hpScale: hpScale * 1.12,
+          dmgScale: dmgScale * 1.05,
+          speedScale: stageConfig.enemySpeedMultiplier * 1.05,
+          nameOverride: '虚空先锋猎手',
+        },
+      );
+      host.onBossWarning();
+      host.showBanner('⚠ 虚空先锋猎手突袭！小心高速冲锋！');
     }
 
     // 3:00 Twin Elites
@@ -202,8 +231,8 @@ export class WaveDirector {
           player.y + Math.sin(ang) * 430,
           {
             hpScale: hpScale * 1.15,
-            dmgScale: dmgScale * 1.05,
-            speedScale: stageConfig.enemySpeedMultiplier,
+            dmgScale: dmgScale * 1.08,
+            speedScale: stageConfig.enemySpeedMultiplier * 1.04,
             nameOverride: i === 0 ? '双子猎杀者·α' : '双子猎杀者·β',
           },
         );
@@ -212,24 +241,45 @@ export class WaveDirector {
       host.showBanner('⚠⚠ 双子精英降临！双倍战利品！');
     }
 
-    // 4:30 Final Boss OMEGA NEXUS
+    // 3:45 Pre-Boss Siege Elite
+    if (elapsedSec >= 225 && !this.triggeredEvents.has('stage_siege_225')) {
+      this.triggeredEvents.add('stage_siege_225');
+      const ang = rng.range(0, Math.PI * 2);
+      host.spawnEnemy(
+        'mini_boss',
+        player.x + Math.cos(ang) * 420,
+        player.y + Math.sin(ang) * 420,
+        {
+          hpScale: hpScale * 1.2,
+          dmgScale: dmgScale * 1.1,
+          speedScale: stageConfig.enemySpeedMultiplier * 1.06,
+          nameOverride: '铁壁破坏者',
+        },
+      );
+      host.onBossWarning();
+      host.showBanner('⚠ 铁壁破坏者压境！终局倒计时！');
+    }
+
+    // 4:30 Final Boss OMEGA NEXUS (3-Phase Epic Duel!)
     if (elapsedSec >= 270 && !this.triggeredEvents.has('stage_boss_270')) {
       this.triggeredEvents.add('stage_boss_270');
       host.spawnEnemy('boss', player.x, player.y - 420, {
         hpScale: hpScale * 1.15,
-        dmgScale: dmgScale * 1.1,
+        dmgScale: dmgScale * 1.15,
         speedScale: stageConfig.enemySpeedMultiplier,
         isFinalBoss: true,
         nameOverride: 'OMEGA NEXUS',
       });
       host.onBossWarning();
-      host.showBanner('☠ 终极 BOSS「OMEGA NEXUS」降临！');
+      host.showBanner('☠ 终极 BOSS「OMEGA NEXUS」降临！三阶段决战！');
     }
   }
 
   private checkEndlessMilestones(host: WaveDirectorHost, elapsedSec: number): void {
     const { player, stageConfig, rng } = host;
     const hpScale = this.computeTimeHpScale(stageConfig, elapsedSec, host.biomeShiftCount);
+    const dmgScale =
+      stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 180 + host.biomeShiftCount * 0.14);
 
     // 55s early mini-boss so endless has an early chest spike
     if (elapsedSec >= 55 && !this.triggeredEvents.has('endless_mini_55')) {
@@ -239,13 +289,31 @@ export class WaveDirector {
         'mini_boss',
         player.x + Math.cos(ang) * 410,
         player.y + Math.sin(ang) * 410,
-        { hpScale, dmgScale: stageConfig.enemyDamageMultiplier },
+        { hpScale, dmgScale, speedScale: stageConfig.enemySpeedMultiplier },
       );
       host.onBossWarning();
       host.showBanner('⚠ 无尽先遣精英降临！');
     }
 
-    // Every 120s escalating Boss cycle
+    // Recurring roaming elites every 80s for steady mid/late challenge
+    if (elapsedSec >= this.nextEndlessMiniSec) {
+      this.nextEndlessMiniSec += 80;
+      const ang = rng.range(0, Math.PI * 2);
+      host.spawnEnemy(
+        'mini_boss',
+        player.x + Math.cos(ang) * 420,
+        player.y + Math.sin(ang) * 420,
+        {
+          hpScale: hpScale * 1.08,
+          dmgScale,
+          speedScale: stageConfig.enemySpeedMultiplier * 1.05,
+        },
+      );
+      host.onBossWarning();
+      host.showBanner('⚠ 精英猎杀者来袭！');
+    }
+
+    // Every 120s escalating 3-Phase Boss cycle
     if (elapsedSec >= this.nextEndlessBossSec) {
       this.endlessBossCount += 1;
       this.nextEndlessBossSec += 120;
@@ -255,8 +323,8 @@ export class WaveDirector {
         player.x + Math.cos(ang) * 440,
         player.y + Math.sin(ang) * 440,
         {
-          hpScale: hpScale * (0.95 + this.endlessBossCount * 0.25),
-          dmgScale: stageConfig.enemyDamageMultiplier * (1 + this.endlessBossCount * 0.12),
+          hpScale: hpScale * (1.0 + this.endlessBossCount * 0.25),
+          dmgScale: dmgScale * (1 + this.endlessBossCount * 0.12),
           speedScale: stageConfig.enemySpeedMultiplier,
           isFinalBoss: false,
           nameOverride: `OMEGA NEXUS Mk.${this.endlessBossCount}`,
@@ -269,7 +337,7 @@ export class WaveDirector {
     // Periodic fragile glow-bug ring for cathartic horde mowing
     if (elapsedSec >= this.nextEndlessRingSec) {
       this.nextEndlessRingSec += 150;
-      this.spawnEncirclementRing(host, 120, hpScale * 0.34);
+      this.spawnEncirclementRing(host, 120, hpScale * 0.32);
       host.showBanner('💥 虚空荧光虫潮合围！');
     }
   }
@@ -297,7 +365,7 @@ export class WaveDirector {
     }
   }
 
-  private updateEnemiesAi(host: WaveDirectorHost, dt: number): void {
+  private updateEnemiesAi(host: WaveDirectorHost, elapsedSec: number, dt: number): void {
     const { player, enemies, stageConfig, rng } = host;
 
     for (let i = 0; i < enemies.length; i++) {
@@ -311,16 +379,34 @@ export class WaveDirector {
       if (e.shockTimer > 0) e.shockTimer = Math.max(0, e.shockTimer - dt);
       if (e.vulnerableTimer > 0) e.vulnerableTimer = Math.max(0, e.vulnerableTimer - dt);
 
+      // Boss shield, phase invulnerability & adaptive armor window timers
+      if ((e.entranceShieldTimer ?? 0) > 0) {
+        e.entranceShieldTimer = Math.max(0, (e.entranceShieldTimer ?? 0) - dt);
+      }
+      if ((e.phaseInvulnTimer ?? 0) > 0) {
+        e.phaseInvulnTimer = Math.max(0, (e.phaseInvulnTimer ?? 0) - dt);
+      }
+      if (e.isBoss || e.archetype === 'mini_boss') {
+        e.bossDmgWindowTimer = (e.bossDmgWindowTimer ?? 0.25) - dt;
+        if (e.bossDmgWindowTimer <= 0) {
+          e.bossDmgWindowTimer = 0.25;
+          e.bossDmgWindowAccum = 0;
+        }
+      }
+
       // Spring elastic squash recovery back toward (1, 1)
       e.squashX += (1 - e.squashX) * Math.min(1, dt * 16);
       e.squashY += (1 - e.squashY) * Math.min(1, dt * 16);
 
-      // Burn DoT (leave alive=true so GameEngine.cleanupDeadEnemies awards XP/kills/drops)
+      // Burn DoT (respects boss shields/invuln & phase gates; leaves alive=true for cleanupDeadEnemies)
       if (e.burnTimer > 0) {
         e.burnTimer -= dt;
-        e.hp -= e.burnDps * dt;
-        if (e.hp <= 0) {
-          continue;
+        if ((e.phaseInvulnTimer ?? 0) <= 0) {
+          const shieldFactor = (e.entranceShieldTimer ?? 0) > 0 ? 0.1 : 1;
+          this.applyEnvDamageToEnemy(host, e, e.burnDps * shieldFactor * dt);
+          if (e.hp <= 0) {
+            continue;
+          }
         }
       }
 
@@ -377,7 +463,7 @@ export class WaveDirector {
       if (e.archetype === 'boss') {
         this.stepBossAi(host, e, nx, ny, dist, speedMod, dt);
       } else if (e.archetype === 'mini_boss') {
-        this.stepMiniBossAi(host, e, nx, ny, dist, speedMod, dt);
+        this.stepMiniBossAi(host, e, nx, ny, dist, speedMod, elapsedSec, dt);
       } else if (e.archetype === 'shooter') {
         const desiredDist = 260;
         if (dist > desiredDist + 30) {
@@ -391,27 +477,28 @@ export class WaveDirector {
           e.vy = nx * e.speed * 0.4 * speedMod;
         }
         e.aiTimer -= dt;
-        if (e.aiTimer <= 0 && dist < 440) {
-          e.aiTimer = 2.4;
-          host.spawnEnemyBullet(e.x, e.y, nx * 240, ny * 240, e.damage, '#00e5ff', 6);
+        if (e.aiTimer <= 0 && dist < 460) {
+          e.aiTimer = 2.05;
+          const bulletSpd = 280 * (1 + Math.min(0.35, elapsedSec / 360));
+          host.spawnEnemyBullet(e.x, e.y, nx * bulletSpd, ny * bulletSpd, e.damage, '#00e5ff', 6);
         }
       } else if (e.archetype === 'charger' || e.archetype === 'assassin') {
         e.aiTimer -= dt;
         if (e.aiState === 'dash') {
-          e.vx = e.dashDirX * e.speed * 2.1 * speedMod;
-          e.vy = e.dashDirY * e.speed * 2.1 * speedMod;
+          e.vx = e.dashDirX * e.speed * 2.2 * speedMod;
+          e.vy = e.dashDirY * e.speed * 2.2 * speedMod;
           if (e.aiTimer <= 0) {
             e.aiState = 'chase';
-            e.aiTimer = e.archetype === 'assassin' ? 2.1 : 3.0;
+            e.aiTimer = e.archetype === 'assassin' ? 1.9 : 2.75;
           }
         } else {
           e.vx = nx * e.speed * speedMod;
           e.vy = ny * e.speed * speedMod;
-          if (e.aiTimer <= 0 && dist < 310) {
+          if (e.aiTimer <= 0 && dist < 330) {
             e.aiState = 'dash';
             e.dashDirX = nx;
             e.dashDirY = ny;
-            e.aiTimer = 0.42;
+            e.aiTimer = 0.44;
           }
         }
       } else {
@@ -423,7 +510,46 @@ export class WaveDirector {
       e.y += (e.vy + e.knockVy) * dt;
 
       // Apply biome hazards to enemies (lava burns, cryo slows, void vortex pulls!)
-      this.applyBiomeHazardsToEnemy(e, stageConfig.hazards, dt);
+      this.applyBiomeHazardsToEnemy(host, e, stageConfig.hazards, dt);
+    }
+  }
+
+  private applyEnvDamageToEnemy(host: WaveDirectorHost, e: EnemyEntity, rawDmg: number): void {
+    if (rawDmg <= 0 || !e.alive) return;
+    if ((e.phaseInvulnTimer ?? 0) > 0) return;
+
+    let dmg = rawDmg;
+    if (e.isBoss || e.archetype === 'mini_boss') {
+      const capRatio = e.isBoss ? 0.045 : 0.08;
+      const windowCap = Math.max(1, Math.round(e.maxHp * capRatio));
+      const accum = e.bossDmgWindowAccum ?? 0;
+      const allowance = Math.max(0, windowCap - accum);
+      if (allowance <= 0) return;
+      dmg = Math.min(dmg, allowance);
+      e.bossDmgWindowAccum = accum + dmg;
+    }
+
+    e.hp -= dmg;
+
+    if (e.isBoss) {
+      const curPhase = e.bossPhase ?? 1;
+      const p2Threshold = e.maxHp * 0.66;
+      const p3Threshold = e.maxHp * 0.33;
+      if (curPhase === 1 && e.hp <= p2Threshold) {
+        e.hp = Math.max(1, Math.ceil(p2Threshold));
+        e.bossPhase = 2;
+        e.phaseInvulnTimer = 1.0;
+        e.bossDmgWindowAccum = 0;
+        e.bossDmgWindowTimer = 0.25;
+        host.onBossPhaseChange?.(e, 2);
+      } else if (curPhase === 2 && e.hp <= p3Threshold) {
+        e.hp = Math.max(1, Math.ceil(p3Threshold));
+        e.bossPhase = 3;
+        e.phaseInvulnTimer = 1.0;
+        e.bossDmgWindowAccum = 0;
+        e.bossDmgWindowTimer = 0.25;
+        host.onBossPhaseChange?.(e, 3);
+      }
     }
   }
 
@@ -434,15 +560,23 @@ export class WaveDirector {
     ny: number,
     dist: number,
     speedMod: number,
+    elapsedSec: number,
     dt: number,
   ): void {
+    // Dramatic brief entrance glide while warp-in shield is active
+    if ((e.entranceShieldTimer ?? 0) > 0.3) {
+      e.vx = nx * e.speed * 0.6 * speedMod;
+      e.vy = ny * e.speed * 0.6 * speedMod;
+      return;
+    }
+
     e.aiTimer -= dt;
     if (e.aiState === 'dash') {
-      e.vx = e.dashDirX * e.speed * 2.6 * speedMod;
-      e.vy = e.dashDirY * e.speed * 2.6 * speedMod;
+      e.vx = e.dashDirX * e.speed * 2.85 * speedMod;
+      e.vy = e.dashDirY * e.speed * 2.85 * speedMod;
       if (e.aiTimer <= 0) {
         e.aiState = 'chase';
-        e.aiTimer = 2.6;
+        e.aiTimer = 2.25;
       }
       return;
     }
@@ -450,29 +584,31 @@ export class WaveDirector {
     e.vx = nx * e.speed * speedMod;
     e.vy = ny * e.speed * speedMod;
 
-    if (e.aiTimer <= 0 && dist < 480) {
-      if (host.rng.chance(0.5)) {
-        // 5-way neon spread shot
+    if (e.aiTimer <= 0 && dist < 500) {
+      if (host.rng.chance(0.55)) {
+        // 5-way (7-way late) fast neon spread shot
+        const halfSpread = elapsedSec >= 150 ? 3 : 2;
         const base = Math.atan2(ny, nx);
-        for (let i = -2; i <= 2; i++) {
-          const ang = base + i * 0.22;
+        const bulletSpd = 300;
+        for (let i = -halfSpread; i <= halfSpread; i++) {
+          const ang = base + i * 0.2;
           host.spawnEnemyBullet(
             e.x,
             e.y,
-            Math.cos(ang) * 255,
-            Math.sin(ang) * 255,
-            e.damage * 0.8,
+            Math.cos(ang) * bulletSpd,
+            Math.sin(ang) * bulletSpd,
+            e.damage * 0.85,
             '#ffea00',
             7,
           );
         }
-        e.aiTimer = 2.8;
+        e.aiTimer = 2.4;
       } else {
         // Dash attack
         e.aiState = 'dash';
         e.dashDirX = nx;
         e.dashDirY = ny;
-        e.aiTimer = 0.48;
+        e.aiTimer = 0.5;
       }
     }
   }
@@ -486,17 +622,97 @@ export class WaveDirector {
     speedMod: number,
     dt: number,
   ): void {
+    const phase = e.bossPhase ?? 1;
+
+    // During phase break shockwave invulnerability, hover dramatically in place
+    if ((e.phaseInvulnTimer ?? 0) > 0) {
+      e.vx = 0;
+      e.vy = 0;
+      return;
+    }
+
+    // During initial warp-in entrance shield, glide ominously toward player
+    if ((e.entranceShieldTimer ?? 0) > 0.35) {
+      e.vx = nx * e.speed * 0.55 * speedMod;
+      e.vy = ny * e.speed * 0.55 * speedMod;
+      e.aiTimer = Math.max(e.aiTimer, 0.55);
+      return;
+    }
+
+    const phaseSpeedMult = phase === 3 ? 1.3 : phase === 2 ? 1.18 : 1.0;
     e.aiTimer -= dt;
 
+    // Phase 2/3 Spiral Bullet Storm channel state
+    if (e.aiState === 'shoot') {
+      e.vx = nx * e.speed * 0.35 * speedMod;
+      e.vy = ny * e.speed * 0.35 * speedMod;
+      e.bossSpiralTimer = (e.bossSpiralTimer ?? 0) - dt;
+      if (e.bossSpiralTimer <= 0) {
+        e.bossSpiralTimer = phase === 3 ? 0.11 : 0.13;
+        e.bossSpiralAngle = (e.bossSpiralAngle ?? 0) + 0.42;
+        const arms = phase === 3 ? 3 : 2;
+        const bulletSpd = phase === 3 ? 285 : 265;
+        for (let a = 0; a < arms; a++) {
+          const ang = e.bossSpiralAngle + (a / arms) * Math.PI * 2;
+          host.spawnEnemyBullet(
+            e.x,
+            e.y,
+            Math.cos(ang) * bulletSpd,
+            Math.sin(ang) * bulletSpd,
+            e.damage * 0.8,
+            phase === 3 ? '#ffea00' : '#ff2e7a',
+            8,
+          );
+        }
+      }
+      if (e.aiTimer <= 0) {
+        e.aiState = 'chase';
+        e.aiTimer = phase === 3 ? 1.45 : 1.85;
+      }
+      return;
+    }
+
+    // Windup telegraph state (single sweeping laser, Phase 3 cross-grid twin laser, or dash slam)
     if (e.aiState === 'windup') {
       e.vx = 0;
       e.vy = 0;
       if (e.aiTimer <= 0) {
-        // Execute telegraphed attack (dash slam or laser sweep)
-        if (Math.hypot(e.dashDirX, e.dashDirY) > 1.5) {
-          // Laser sweep! (encoded by magnitude > 1.5)
+        const encMag = Math.hypot(e.dashDirX, e.dashDirY);
+        if (encMag > 2.5) {
+          // Phase 3 Cross-Grid Twin Laser Sweep (encoded by magnitude ~ 3.0)
+          const baseAng = Math.atan2(e.dashDirY, e.dashDirX);
+          const length = 740;
+          const sweepDir = host.rng.chance(0.5) ? 1 : -1;
+          for (let k = 0; k < 4; k++) {
+            const ang = baseAng + (k * Math.PI) / 2;
+            host.laserBeams.push({
+              x1: e.x,
+              y1: e.y,
+              x2: e.x + Math.cos(ang) * length,
+              y2: e.y + Math.sin(ang) * length,
+              angle: ang,
+              length,
+              width: 30,
+              color: '#ff1744',
+              accentColor: '#ffea00',
+              life: 1.05,
+              maxLife: 1.05,
+              rotSpeed: sweepDir * 0.68,
+              damage: e.damage * 1.15,
+              weaponId: 'railgun',
+              tickTimer: 0,
+              evolved: true,
+              isEnemyBeam: true,
+            });
+            this.checkEnemyBeamHitPlayer(host, e.x, e.y, ang, length, 30, e.damage * 1.15);
+          }
+          e.aiState = 'chase';
+          e.aiTimer = 1.95;
+        } else if (encMag > 1.5) {
+          // Phase 1/2 Telegraphed Sweeping Crimson Laser (encoded by magnitude ~ 2.0)
           const ang = Math.atan2(e.dashDirY, e.dashDirX);
-          const length = 660;
+          const length = 700;
+          const sweepDir = host.rng.chance(0.5) ? 1 : -1;
           host.laserBeams.push({
             x1: e.x,
             y1: e.y,
@@ -507,116 +723,299 @@ export class WaveDirector {
             width: 34,
             color: '#ff1744',
             accentColor: '#ffea00',
-            life: 0.48,
-            maxLife: 0.48,
-            rotSpeed: 0,
+            life: 0.72,
+            maxLife: 0.72,
+            rotSpeed: sweepDir * 0.52,
             damage: e.damage * 1.15,
             weaponId: 'railgun',
             tickTimer: 0,
             evolved: false,
             isEnemyBeam: true,
           });
-          // Check instant line hit against player
           this.checkEnemyBeamHitPlayer(host, e.x, e.y, ang, length, 34, e.damage * 1.15);
           e.aiState = 'chase';
-          e.aiTimer = 2.7;
+          e.aiTimer = phase === 1 ? 2.2 : 1.85;
         } else {
           // High-speed dash slam!
           e.aiState = 'dash';
-          e.aiTimer = 0.55;
+          e.aiTimer = phase === 3 ? 0.46 : phase === 2 ? 0.5 : 0.55;
         }
       }
       return;
     }
 
     if (e.aiState === 'dash') {
-      e.vx = e.dashDirX * e.speed * 3.8 * speedMod;
-      e.vy = e.dashDirY * e.speed * 3.8 * speedMod;
+      const dashMult = phase === 3 ? 4.8 : phase === 2 ? 4.35 : 3.8;
+      e.vx = e.dashDirX * e.speed * dashMult * speedMod;
+      e.vy = e.dashDirY * e.speed * dashMult * speedMod;
       if (e.aiTimer <= 0) {
         // Slam shockwave on arrival
-        const slamRad = 135;
+        const slamRad = phase === 3 ? 170 : phase === 2 ? 155 : 138;
         host.shockwaves.push({
           x: e.x,
           y: e.y,
-          radius: 16,
+          radius: 18,
           maxRadius: slamRad,
-          color: '#ff1744',
-          lineWidth: 6,
-          life: 0.35,
-          maxLife: 0.35,
+          color: phase === 3 ? '#ffea00' : '#ff1744',
+          lineWidth: 7,
+          life: 0.36,
+          maxLife: 0.36,
         });
+        host.onBossSlam?.(e.x, e.y);
         const pDist = Math.hypot(host.player.x - e.x, host.player.y - e.y);
         if (pDist <= slamRad + host.player.radius) {
-          host.onDamagePlayer(e.damage * 1.1, e.x, e.y);
+          host.onDamagePlayer(e.damage * 1.15, e.x, e.y);
         }
+
+        // Phase 2/3 emit radial burst ring on slam impact!
+        if (phase >= 2) {
+          const burstCount = phase === 3 ? 10 : 8;
+          const offset = Math.atan2(ny, nx);
+          for (let k = 0; k < burstCount; k++) {
+            const ang = offset + (k / burstCount) * Math.PI * 2;
+            host.spawnEnemyBullet(
+              e.x,
+              e.y,
+              Math.cos(ang) * 265,
+              Math.sin(ang) * 265,
+              e.damage * 0.8,
+              phase === 3 ? '#ffea00' : '#ff8a1e',
+              7.5,
+            );
+          }
+        }
+
+        // Phase 3 aggressive dash chain: immediately queue a second telegraphed dash!
+        if ((e.bossDashChainLeft ?? 0) > 0) {
+          e.bossDashChainLeft = (e.bossDashChainLeft ?? 1) - 1;
+          const nextAng = Math.atan2(ny, nx);
+          e.aiState = 'windup';
+          e.aiTimer = 0.5;
+          e.dashDirX = nx;
+          e.dashDirY = ny;
+          host.bossTelegraphs.push({
+            kind: 'line',
+            x: e.x,
+            y: e.y,
+            angle: nextAng,
+            length: 320,
+            width: e.radius * 1.9,
+            radius: 0,
+            life: 0.5,
+            maxLife: 0.5,
+            color: '#ffea00',
+          });
+          return;
+        }
+
         e.aiState = 'chase';
-        e.aiTimer = 2.4;
+        e.aiTimer = phase === 3 ? 1.55 : phase === 2 ? 1.85 : 2.2;
       }
       return;
     }
 
     // Default chase
-    e.vx = nx * e.speed * speedMod;
-    e.vy = ny * e.speed * speedMod;
+    e.vx = nx * e.speed * phaseSpeedMult * speedMod;
+    e.vy = ny * e.speed * phaseSpeedMult * speedMod;
 
     if (e.aiTimer <= 0) {
       const roll = host.rng.next();
-      if (roll < 0.35) {
-        // Pattern 1: Telegraphed Laser Sweep
-        const ang = Math.atan2(ny, nx);
-        e.aiState = 'windup';
-        e.aiTimer = 1.0;
-        e.dashDirX = Math.cos(ang) * 2.0; // >1.5 signals laser
-        e.dashDirY = Math.sin(ang) * 2.0;
-        host.bossTelegraphs.push({
-          kind: 'line',
-          x: e.x,
-          y: e.y,
-          angle: ang,
-          length: 660,
-          width: 34,
-          radius: 0,
-          life: 1.0,
-          maxLife: 1.0,
-          color: '#ff1744',
-        });
-      } else if (roll < 0.7) {
-        // Pattern 2: Radial Neon Bullet Barrage (12 bullets)
-        const count = 12;
-        const offset = host.rng.range(0, Math.PI * 2);
-        for (let k = 0; k < count; k++) {
-          const ang = offset + (k / count) * Math.PI * 2;
-          host.spawnEnemyBullet(
-            e.x,
-            e.y,
-            Math.cos(ang) * 235,
-            Math.sin(ang) * 235,
-            e.damage * 0.85,
-            '#ff2e7a',
-            8,
-          );
+
+      if (phase === 1) {
+        // PHASE 1 (100%-66%): Aimed 5-way fan + Sweeping Crimson Laser + Homing Pressure Orbs
+        if (roll < 0.36) {
+          // Pattern 1A: Aimed 5-Way Energy Fan
+          const base = Math.atan2(ny, nx);
+          for (let k = -2; k <= 2; k++) {
+            const ang = base + k * 0.2;
+            host.spawnEnemyBullet(
+              e.x,
+              e.y,
+              Math.cos(ang) * 295,
+              Math.sin(ang) * 295,
+              e.damage * 0.85,
+              '#ff2e7a',
+              8,
+            );
+          }
+          e.aiTimer = 2.05;
+        } else if (roll < 0.7) {
+          // Pattern 1B: Telegraphed Sweeping Crimson Laser
+          const ang = Math.atan2(ny, nx);
+          e.aiState = 'windup';
+          e.aiTimer = 0.95;
+          e.dashDirX = Math.cos(ang) * 2.0; // ~2.0 signals single sweeping laser
+          e.dashDirY = Math.sin(ang) * 2.0;
+          host.bossTelegraphs.push({
+            kind: 'line',
+            x: e.x,
+            y: e.y,
+            angle: ang,
+            length: 700,
+            width: 34,
+            radius: 0,
+            life: 0.95,
+            maxLife: 0.95,
+            color: '#ff1744',
+          });
+        } else {
+          // Pattern 1C: 3 Homing Pressure Orbs
+          const base = Math.atan2(ny, nx);
+          for (let k = -1; k <= 1; k++) {
+            const ang = base + k * 0.65;
+            host.spawnEnemyBullet(
+              e.x,
+              e.y,
+              Math.cos(ang) * 195,
+              Math.sin(ang) * 195,
+              e.damage * 0.85,
+              '#d946ef',
+              9,
+              { homing: true, life: 3.2 },
+            );
+          }
+          e.aiTimer = 2.25;
         }
-        e.aiTimer = 2.5;
+      } else if (phase === 2) {
+        // PHASE 2 (66%-33%): Rotating Spiral Bullet Storm + Faster Telegraphed Dash Slam + 7-Way Fan
+        if (roll < 0.38) {
+          // Pattern 2A: Rotating Spiral Bullet Storm
+          e.aiState = 'shoot';
+          e.aiTimer = 1.45;
+          e.bossSpiralTimer = 0.05;
+          e.bossSpiralAngle = Math.atan2(ny, nx);
+        } else if (roll < 0.72) {
+          // Pattern 2B: Faster Telegraphed Dash Slam
+          const ang = Math.atan2(ny, nx);
+          e.aiState = 'windup';
+          e.aiTimer = 0.62;
+          e.dashDirX = nx;
+          e.dashDirY = ny;
+          e.bossDashChainLeft = 0;
+          host.bossTelegraphs.push({
+            kind: 'line',
+            x: e.x,
+            y: e.y,
+            angle: ang,
+            length: 310,
+            width: e.radius * 1.9,
+            radius: 0,
+            life: 0.62,
+            maxLife: 0.62,
+            color: '#ff8a1e',
+          });
+        } else {
+          // Pattern 2C: Aimed 7-Way Fan + 2 Homing Pressure Orbs
+          const base = Math.atan2(ny, nx);
+          for (let k = -3; k <= 3; k++) {
+            const ang = base + k * 0.17;
+            host.spawnEnemyBullet(
+              e.x,
+              e.y,
+              Math.cos(ang) * 305,
+              Math.sin(ang) * 305,
+              e.damage * 0.85,
+              '#ff2e7a',
+              8,
+            );
+          }
+          for (const side of [-1, 1]) {
+            const ang = base + side * 0.9;
+            host.spawnEnemyBullet(
+              e.x,
+              e.y,
+              Math.cos(ang) * 205,
+              Math.sin(ang) * 205,
+              e.damage * 0.85,
+              '#d946ef',
+              9,
+              { homing: true, life: 3.0 },
+            );
+          }
+          e.aiTimer = 1.85;
+        }
       } else {
-        // Pattern 3: Telegraphed Dash Slam
-        const ang = Math.atan2(ny, nx);
-        e.aiState = 'windup';
-        e.aiTimer = 0.85;
-        e.dashDirX = nx;
-        e.dashDirY = ny;
-        host.bossTelegraphs.push({
-          kind: 'line',
-          x: e.x,
-          y: e.y,
-          angle: ang,
-          length: 260,
-          width: e.radius * 1.9,
-          radius: 0,
-          life: 0.85,
-          maxLife: 0.85,
-          color: '#ff8a1e',
-        });
+        // PHASE 3 (<=33%): Cross-Grid Twin Laser Sweep + Dense Radial Burst Ring + Aggressive Dash Chains
+        if (roll < 0.34) {
+          // Pattern 3A: Cross-Grid Twin Laser Sweep (4 orthogonal rotating beams!)
+          const baseAng = Math.atan2(ny, nx) + Math.PI * 0.25;
+          e.aiState = 'windup';
+          e.aiTimer = 0.9;
+          e.dashDirX = Math.cos(baseAng) * 3.0; // ~3.0 signals cross-grid twin laser
+          e.dashDirY = Math.sin(baseAng) * 3.0;
+          for (let k = 0; k < 4; k++) {
+            const ang = baseAng + (k * Math.PI) / 2;
+            host.bossTelegraphs.push({
+              kind: 'line',
+              x: e.x,
+              y: e.y,
+              angle: ang,
+              length: 740,
+              width: 30,
+              radius: 0,
+              life: 0.9,
+              maxLife: 0.9,
+              color: '#ff1744',
+            });
+          }
+        } else if (roll < 0.68) {
+          // Pattern 3B: Dense Staggered Radial Burst Ring (16 outer + 12 inner)
+          const offset = host.rng.range(0, Math.PI * 2);
+          for (let k = 0; k < 16; k++) {
+            const ang = offset + (k / 16) * Math.PI * 2;
+            host.spawnEnemyBullet(
+              e.x,
+              e.y,
+              Math.cos(ang) * 275,
+              Math.sin(ang) * 275,
+              e.damage * 0.85,
+              '#ff1744',
+              8,
+            );
+          }
+          for (let k = 0; k < 12; k++) {
+            const ang = offset + 0.14 + (k / 12) * Math.PI * 2;
+            host.spawnEnemyBullet(
+              e.x,
+              e.y,
+              Math.cos(ang) * 210,
+              Math.sin(ang) * 210,
+              e.damage * 0.8,
+              '#ffea00',
+              8,
+            );
+          }
+          e.aiTimer = 1.6;
+        } else {
+          // Pattern 3C: Aggressive 2-Hit Dash Chain!
+          const ang = Math.atan2(ny, nx);
+          e.aiState = 'windup';
+          e.aiTimer = 0.55;
+          e.dashDirX = nx;
+          e.dashDirY = ny;
+          e.bossDashChainLeft = 1;
+          host.bossTelegraphs.push({
+            kind: 'line',
+            x: e.x,
+            y: e.y,
+            angle: ang,
+            length: 330,
+            width: e.radius * 1.9,
+            radius: 0,
+            life: 0.55,
+            maxLife: 0.55,
+            color: '#ffea00',
+          });
+        }
       }
+    }
+  }
+
+  private updateEnemyBeams(host: WaveDirectorHost): void {
+    for (let i = 0; i < host.laserBeams.length; i++) {
+      const b = host.laserBeams[i];
+      if (!b.isEnemyBeam) continue;
+      this.checkEnemyBeamHitPlayer(host, b.x1, b.y1, b.angle, b.length, b.width, b.damage);
     }
   }
 
@@ -643,6 +1042,7 @@ export class WaveDirector {
   }
 
   private applyBiomeHazardsToEnemy(
+    host: WaveDirectorHost,
     e: EnemyEntity,
     hazards: StageHazard[],
     dt: number,
@@ -657,10 +1057,17 @@ export class WaveDirector {
       if (distSq > eff * eff) continue;
 
       if (h.type === 'lava_fissure') {
-        // Lava scorches enemies heavily so kiting enemies through lava feels awesome!
-        const dps = Math.max(18, e.maxHp * 0.22);
-        e.hp -= dps * dt;
-        e.hitFlash = Math.max(e.hitFlash, 0.04);
+        // Lava scorches normal enemies heavily, capped safely on bosses/elites
+        if ((e.phaseInvulnTimer ?? 0) <= 0) {
+          const shieldFactor = (e.entranceShieldTimer ?? 0) > 0 ? 0.1 : 1;
+          const dps = e.isBoss
+            ? Math.min(80, e.maxHp * 0.015)
+            : e.isElite
+              ? Math.min(90, e.maxHp * 0.04)
+              : Math.max(18, e.maxHp * 0.22);
+          this.applyEnvDamageToEnemy(host, e, dps * shieldFactor * dt);
+          e.hitFlash = Math.max(e.hitFlash, 0.04);
+        }
       } else if (h.type === 'cryo_slow') {
         e.slowTimer = Math.max(e.slowTimer, 0.25);
       } else if (h.type === 'void_vortex' && !e.isBoss) {
@@ -688,6 +1095,21 @@ export class WaveDirector {
       if (b.life <= 0) {
         enemyBullets.splice(i, 1);
         continue;
+      }
+
+      // Gentle homing steering for Boss Phase 1/2 pressure orbs (dodgeable!)
+      if (b.homing && (b.homingLife ?? 0) > 0) {
+        b.homingLife = (b.homingLife ?? 0) - dt;
+        const desired = Math.atan2(player.y - b.y, player.x - b.x);
+        const cur = Math.atan2(b.vy, b.vx);
+        const speed = Math.hypot(b.vx, b.vy) || 195;
+        let diff = desired - cur;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const maxTurn = 2.1 * dt;
+        const nextAng = cur + Math.max(-maxTurn, Math.min(maxTurn, diff));
+        b.vx = Math.cos(nextAng) * speed;
+        b.vy = Math.sin(nextAng) * speed;
       }
 
       b.x += b.vx * dt;

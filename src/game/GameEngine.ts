@@ -13,7 +13,8 @@ import { ObjectPool } from './core/Pool';
 import { SeededRng } from './core/Rng';
 import { SpatialHash } from './core/SpatialHash';
 import { SynthAudio } from './audio/SynthAudio';
-import { GameFeel } from './juice/GameFeel';
+import { GameFeel, type HapticsLevel } from './juice/GameFeel';
+export type { HapticsLevel };
 import { NeonRenderer, type VfxMode } from './render/NeonRenderer';
 export type { VfxMode };
 import { InputController } from './systems/InputController';
@@ -371,6 +372,18 @@ export class GameEngine {
 
   public toggleMute(): boolean {
     return this.audio.toggleMute();
+  }
+
+  public getHapticsLevel(): HapticsLevel {
+    return this.feel.getHapticsLevel();
+  }
+
+  public setHapticsLevel(level: HapticsLevel): void {
+    this.feel.setHapticsLevel(level);
+  }
+
+  public cycleHapticsLevel(): HapticsLevel {
+    return this.feel.cycleHapticsLevel();
   }
 
   public setVfxMode(mode: VfxMode): void {
@@ -1252,6 +1265,8 @@ export class GameEngine {
 
   public getHudSnapshot(): HudSnapshot {
     let activeBoss: HudSnapshot['boss'] = null;
+    let bossPhase: 1 | 2 | 3 | undefined = undefined;
+    let bossShielded: boolean | undefined = undefined;
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (e.alive && (e.isBoss || e.isElite)) {
@@ -1262,6 +1277,9 @@ export class GameEngine {
             maxHp: Math.round(e.maxHp),
             isFinal: e.isFinalBoss,
           };
+          bossPhase = e.isBoss ? (e.bossPhase ?? 1) : undefined;
+          bossShielded =
+            (e.entranceShieldTimer ?? 0) > 0 || (e.phaseInvulnTimer ?? 0) > 0;
           if (e.isBoss) break;
         }
       }
@@ -1297,6 +1315,8 @@ export class GameEngine {
       passives: this.buildPassiveHud(),
       activeObjective: this.activeObjective ? { ...this.activeObjective } : null,
       boss: activeBoss,
+      bossPhase,
+      bossShielded,
       bannerText: this.bannerText,
       fps: this.fps,
     };
@@ -1608,7 +1628,8 @@ export class GameEngine {
       ? ` · 新增词条「${MUTATORS[shifted.addedMutator].name}」`
       : '';
     this.feel.triggerFlash(BIOMES[shifted.biome].palette.primary, 0.35);
-    this.feel.addTrauma(0.45);
+    this.feel.addTrauma(0.36, 0.58);
+    this.feel.hapticImpact('overdrive');
     this.audio.playOverdrive();
     this.showBanner(`🌀 空间跃迁 #${this.biomeShiftCount} → ${biomeName}${mutSuffix}`);
     this.emitHudSnapshot();
@@ -1704,6 +1725,7 @@ export class GameEngine {
     this.goldEarned += Math.round(obj.rewardGold * this.stats.goldMult);
     this.audio.playJackpot();
     this.feel.triggerFlash('#ffd54f', 0.28);
+    this.feel.hapticImpact('jackpot');
     this.showBanner(`✅ 完成「${obj.title}」！+${obj.rewardScore} 分`);
 
     if (obj.type === 'capture_beacon') {
@@ -1826,10 +1848,10 @@ export class GameEngine {
     p.invulnTimer = 0.42;
     p.hitFlash = 0.14;
     this.audio.playHurt();
-    this.feel.addTrauma(0.38);
-    this.feel.addKick(p.x - sourceX, p.y - sourceY, 8);
+    this.feel.addTrauma(0.4, 0.62);
+    this.feel.addKick(p.x - sourceX, p.y - sourceY, 5.5);
     this.feel.triggerVignette('#ff1744', 0.52, 0.55);
-    this.feel.vibrate(25);
+    this.feel.hapticImpact('hurt');
 
     if (remaining > 0) {
       p.hp = Math.max(0, p.hp - remaining);
@@ -1851,14 +1873,17 @@ export class GameEngine {
       this.bossScoreRaw += enemy.scoreValue;
     }
 
-    // Combo + Bloodlust legendary aspect
+    // Combo + 25x milestone haptic + Bloodlust legendary aspect
     const comboRes = this.feel.registerKill(1);
-    if (comboRes.hit25Milestone && this.stats.aspects.has('bloodlust_combo')) {
-      this.weaponSystem.legendaryProcCounts.bloodlust_combo += 1;
-      this.player.bloodlustStacks = Math.min(5, this.player.bloodlustStacks + 1);
-      const heal = this.player.maxHp * 0.02;
-      this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
-      this.spawnDamageText(this.player.x, this.player.y - 32, '嗜血狂潮!', '#ff3d57', true, 1.25);
+    if (comboRes.hit25Milestone) {
+      this.feel.hapticImpact('combo');
+      if (this.stats.aspects.has('bloodlust_combo')) {
+        this.weaponSystem.legendaryProcCounts.bloodlust_combo += 1;
+        this.player.bloodlustStacks = Math.min(5, this.player.bloodlustStacks + 1);
+        const heal = this.player.maxHp * 0.02;
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
+        this.spawnDamageText(this.player.x, this.player.y - 32, '嗜血狂潮!', '#ff3d57', true, 1.25);
+      }
     }
 
     // Life on kill
@@ -1894,8 +1919,9 @@ export class GameEngine {
     if (enemy.isBoss) {
       this.feel.triggerSlowMo(0.24, 0.65);
       this.feel.triggerHitstop(0.085, true);
-      this.feel.addTrauma(0.85);
+      this.feel.addTrauma(0.55, 0.75);
       this.feel.triggerFlash('#ffd54f', 0.45);
+      this.feel.hapticImpact('boss_kill');
       this.audio.playExplosion(2.0);
 
       this.spawnPickup('chest', enemy.x, enemy.y, 1);
@@ -1913,7 +1939,8 @@ export class GameEngine {
       }
     } else if (enemy.isElite) {
       this.feel.triggerHitstop(0.045, true);
-      this.feel.addTrauma(0.45);
+      this.feel.addTrauma(0.35, 0.55);
+      this.feel.hapticImpact('kill');
       this.audio.playExplosion(1.3);
       this.spawnPickup('chest', enemy.x, enemy.y, 1);
       this.spawnPickup('xp_large', enemy.x + 18, enemy.y, enemy.xpValue);
@@ -1938,7 +1965,102 @@ export class GameEngine {
     }
   }
 
-  private spawnEnemy(
+  private computePlayerCombatPower(): number {
+    let weaponLevelsSum = 0;
+    let evolvedCount = 0;
+    for (const w of this.weaponSystem.weapons.values()) {
+      weaponLevelsSum += w.level;
+      if (w.evolved) evolvedCount += 1;
+    }
+    const gearPowerScore = this.gearStats.powerScore ?? 0;
+    return weaponLevelsSum + evolvedCount * 6 + gearPowerScore * 0.02;
+  }
+
+  private handleBossPhaseChange(boss: EnemyEntity, newPhase: 2 | 3): void {
+    boss.bossPhase = newPhase;
+    boss.phaseInvulnTimer = 1.0;
+    boss.bossDmgWindowAccum = 0;
+    boss.bossDmgWindowTimer = 0.25;
+    boss.aiState = 'chase';
+    boss.aiTimer = 1.1;
+    boss.bossDashChainLeft = 0;
+
+    // Dramatic expanding phase-break shockwave ring(s)
+    this.weaponSystem.shockwaves.push({
+      x: boss.x,
+      y: boss.y,
+      radius: boss.radius,
+      maxRadius: 290,
+      color: '#ff1744',
+      lineWidth: 8,
+      life: 0.48,
+      maxLife: 0.48,
+    });
+    if (newPhase === 3) {
+      this.weaponSystem.shockwaves.push({
+        x: boss.x,
+        y: boss.y,
+        radius: boss.radius * 0.7,
+        maxRadius: 340,
+        color: '#ffea00',
+        lineWidth: 6,
+        life: 0.56,
+        maxLife: 0.56,
+      });
+    }
+
+    // Safely push player back out of melee danger zone without dealing damage
+    const dx = this.player.x - boss.x;
+    const dy = this.player.y - boss.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const safeDist = 250;
+    if (dist < safeDist) {
+      const push = (safeDist - dist) * 0.85;
+      this.player.x += (dx / dist) * push;
+      this.player.y += (dy / dist) * push;
+      const arenaMax = this.stageConfig.arenaRadius - this.player.radius;
+      const fromOrigin = Math.hypot(this.player.x, this.player.y);
+      if (fromOrigin > arenaMax && fromOrigin > 0.001) {
+        this.player.x = (this.player.x / fromOrigin) * arenaMax;
+        this.player.y = (this.player.y / fromOrigin) * arenaMax;
+      }
+    }
+
+    // Spawn 4 fast escort drones/chargers around the boss!
+    const escortArch: EnemyArchetypeId = newPhase === 3 ? 'assassin' : 'charger';
+    const hpScale = this.stageConfig.enemyHpMultiplier * (1 + this.elapsedSec / 65);
+    const dmgScale = this.stageConfig.enemyDamageMultiplier * (1 + this.elapsedSec / 180);
+    for (let i = 0; i < 4; i++) {
+      const ang = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+      this.spawnEnemy(
+        escortArch,
+        boss.x + Math.cos(ang) * (boss.radius + 54),
+        boss.y + Math.sin(ang) * (boss.radius + 54),
+        {
+          hpScale: hpScale * 0.9,
+          speedScale: this.stageConfig.enemySpeedMultiplier * 1.15,
+          dmgScale,
+        },
+      );
+    }
+
+    this.audio.playBossWarning();
+    this.audio.playExplosion(1.6);
+    this.feel.triggerHitstop(0.055, true);
+    this.feel.addTrauma(0.48, 0.7);
+    this.feel.triggerFlash(newPhase === 3 ? '#ffea00' : '#ff1744', 0.36);
+    this.feel.triggerVignette('#ff1744', 0.55, 0.58);
+    this.feel.hapticImpact('boss_phase');
+
+    this.showBanner(
+      newPhase === 2
+        ? '⚡ BOSS 护甲破损 · 狂暴二阶段！'
+        : '☠ BOSS 终极过载 · 全力迎战！',
+    );
+    this.emitHudSnapshot();
+  }
+
+  public spawnEnemy(
     archetype: EnemyArchetypeId,
     x: number,
     y: number,
@@ -1952,7 +2074,19 @@ export class GameEngine {
     },
   ): EnemyEntity {
     const def = ENEMIES[archetype];
-    const hp = Math.max(8, Math.round(def.baseHp * (overrides?.hpScale ?? 1)));
+    let totalHpScale = overrides?.hpScale ?? 1;
+    // Player-Power-Aware Boss & Mini-Boss HP scaling so high-power builds still get an epic duel
+    if (archetype === 'boss' || archetype === 'mini_boss') {
+      const combatPower = this.computePlayerCombatPower();
+      const powerMult =
+        archetype === 'boss'
+          ? 1 + combatPower * 0.038
+          : 1 + combatPower * 0.024;
+      totalHpScale *= powerMult;
+    }
+    const hp = Math.max(8, Math.round(def.baseHp * totalHpScale));
+    const isBoss = Boolean(def.isBoss);
+    const isMiniBoss = archetype === 'mini_boss';
     const e: EnemyEntity = {
       id: this.nextEnemyId++,
       archetype,
@@ -1975,7 +2109,7 @@ export class GameEngine {
       color: def.color,
       coreColor: def.coreColor,
       isElite: Boolean(def.isElite),
-      isBoss: Boolean(def.isBoss),
+      isBoss,
       isFinalBoss: Boolean(overrides?.isFinalBoss),
       isSplitChild: Boolean(overrides?.isSplitChild),
       isObjectiveTarget: false,
@@ -1988,10 +2122,15 @@ export class GameEngine {
       burnTimer: 0,
       burnDps: 0,
       vulnerableTimer: 0,
-      aiTimer: this.rng.range(1.2, 2.4),
+      aiTimer: isBoss ? 1.5 : this.rng.range(1.2, 2.4),
       aiState: 'chase',
       dashDirX: 0,
       dashDirY: 0,
+      bossPhase: isBoss ? 1 : undefined,
+      entranceShieldTimer: isBoss ? 1.3 : isMiniBoss ? 0.75 : undefined,
+      phaseInvulnTimer: isBoss || isMiniBoss ? 0 : undefined,
+      bossDmgWindowAccum: isBoss || isMiniBoss ? 0 : undefined,
+      bossDmgWindowTimer: isBoss || isMiniBoss ? 0.25 : undefined,
       alive: true,
     };
     this.enemies.push(e);
@@ -2094,9 +2233,11 @@ export class GameEngine {
       const heal = Math.round(this.player.maxHp * item.value);
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
       this.audio.playPickupSpecial();
+      this.feel.hapticImpact('tick');
       this.spawnDamageText(this.player.x, this.player.y - 28, `+${heal} HP`, '#2cff88', true, 1.15);
     } else if (item.type === 'magnet') {
       this.audio.playPickupSpecial();
+      this.feel.hapticImpact('combo');
       this.triggerMagnetVacuum();
       this.showBanner('🧲 磁力风暴！全图经验吸附！');
     } else if (item.type === 'nuke') {
@@ -2104,6 +2245,7 @@ export class GameEngine {
       this.showBanner('☢ EMP 核爆清屏！');
     } else if (item.type === 'chest') {
       this.audio.playJackpot();
+      this.feel.hapticImpact('jackpot');
       const reward = this.generateChestReward();
       this.pendingChest = reward;
       this.setState('chest');
@@ -2139,9 +2281,10 @@ export class GameEngine {
 
   private triggerEmpClear(x: number, y: number, radius: number, damage: number): void {
     this.audio.playExplosion(1.8);
-    this.feel.addTrauma(0.7);
+    this.feel.addTrauma(0.48, 0.68);
     this.feel.triggerHitstop(0.05, true);
     this.feel.triggerFlash('#00f0ff', 0.42);
+    this.feel.hapticImpact('overdrive');
     this.enemyBullets.length = 0;
 
     this.weaponSystem.shockwaves.push({
@@ -2160,7 +2303,11 @@ export class GameEngine {
     for (const e of victims) {
       if (!e.alive) continue;
       this.weaponSystem.applyHit(host, e, {
-        damage: e.isBoss ? damage * 0.65 : Math.max(damage, e.hp + 10),
+        damage: e.isBoss
+          ? damage * 0.65
+          : e.isElite
+            ? damage * 1.15
+            : Math.max(damage, e.hp + 10),
         weaponId: 'nova_field',
         synergy: 'void',
         knockback: 380,
@@ -2395,6 +2542,7 @@ export class GameEngine {
       spawnDamageText: (x, y, text, color, isCrit, scale) =>
         this.spawnDamageText(x, y, text, color, isCrit, scale),
       onEnemyKilled: (enemy, weapon) => this.handleEnemyKilled(enemy, weapon),
+      onBossPhaseChange: (enemy, newPhase) => this.handleBossPhaseChange(enemy, newPhase),
       triggerEmpClear: (x, y, radius, damage) => this.triggerEmpClear(x, y, radius, damage),
     };
   }
@@ -2411,8 +2559,8 @@ export class GameEngine {
       shockwaves: this.weaponSystem.shockwaves,
       rng: this.rng,
       spawnEnemy: (arch, x, y, ov) => this.spawnEnemy(arch, x, y, ov),
-      spawnEnemyBullet: (x, y, vx, vy, damage, color, radius = 6) => {
-        if (this.enemyBullets.length >= 160) return;
+      spawnEnemyBullet: (x, y, vx, vy, damage, color, radius = 6, options) => {
+        if (this.enemyBullets.length >= 190) return;
         this.enemyBullets.push({
           active: true,
           x,
@@ -2422,15 +2570,24 @@ export class GameEngine {
           radius,
           damage,
           color,
-          life: 4.0,
+          life: options?.life ?? 4.0,
+          homing: options?.homing,
+          homingLife: options?.homing ? 2.2 : undefined,
         });
       },
       showBanner: (text) => this.showBanner(text),
       onBossWarning: () => {
         this.audio.playBossWarning();
-        this.feel.addTrauma(0.45);
+        this.feel.addTrauma(0.38, 0.58);
         this.feel.triggerVignette('#ff1744', 0.48, 0.5);
+        this.feel.hapticImpact('boss_warn');
       },
+      onBossSlam: () => {
+        this.audio.playExplosion(1.35);
+        this.feel.addTrauma(0.42, 0.62);
+        this.feel.hapticImpact('kill');
+      },
+      onBossPhaseChange: (enemy, newPhase) => this.handleBossPhaseChange(enemy, newPhase),
       onDamagePlayer: (amt, sx, sy) => this.damagePlayer(amt, sx, sy),
     };
   }

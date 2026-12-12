@@ -48,7 +48,7 @@ import {
   generateStageConfig,
   rerollStageSeed,
 } from '../game/systems/StageGenerator';
-import type { GameEngine, VfxMode } from '../game/GameEngine';
+import type { GameEngine, HapticsLevel, VfxMode } from '../game/GameEngine';
 import type {
   BiomeId,
   CharacterId,
@@ -72,6 +72,12 @@ const VFX_MODE_META: Record<VfxMode, { short: string; label: string }> = {
   clear: { short: '✨清晰', label: '✨ 特效：清晰' },
   vivid: { short: '🔥炫酷', label: '🔥 特效：炫酷' },
   minimal: { short: '👁极简', label: '👁 特效：极简' },
+};
+
+const HAPTICS_META: Record<HapticsLevel, { short: string; label: string }> = {
+  strong: { short: '📳强', label: '📳 震动:强' },
+  medium: { short: '📳中', label: '📳 震动:中' },
+  off: { short: '📳关', label: '📳 震动:关' },
 };
 
 const BIOME_ICONS: Record<BiomeId, string> = {
@@ -177,6 +183,7 @@ export class UIManager {
     timerText: HTMLElement;
     biomeChip: HTMLElement;
     vfxBtn: HTMLButtonElement;
+    hapticsBtn: HTMLButtonElement;
     muteBtn: HTMLButtonElement;
     hpFill: HTMLElement;
     hpText: HTMLElement;
@@ -188,6 +195,9 @@ export class UIManager {
     objectiveFill: HTMLElement;
     bossWrap: HTMLElement;
     bossName: HTMLElement;
+    bossShield: HTMLElement;
+    bossPhases: HTMLElement;
+    bossPhasePips: HTMLElement[];
     bossHpText: HTMLElement;
     bossFill: HTMLElement;
     bossWarn: HTMLElement;
@@ -270,6 +280,19 @@ export class UIManager {
     if (this.hudRefs) {
       this.hudRefs.vfxBtn.textContent = VFX_MODE_META[next].short;
       this.hudRefs.vfxBtn.dataset.vfxMode = next;
+    }
+    return next;
+  }
+
+  private getHapticsLevel(): HapticsLevel {
+    return this.engine.getHapticsLevel();
+  }
+
+  private cycleHapticsLevel(): HapticsLevel {
+    const next = this.engine.cycleHapticsLevel();
+    if (this.hudRefs) {
+      this.hudRefs.hapticsBtn.textContent = HAPTICS_META[next].short;
+      this.hudRefs.hapticsBtn.dataset.hapticsLevel = next;
     }
     return next;
   }
@@ -1589,6 +1612,7 @@ export class UIManager {
   private mountBattleHud(): void {
     const ch = CHARACTERS[this.save.selectedCharacter];
     const vfxMode = this.getVfxMode();
+    const hapticsLevel = this.getHapticsLevel();
     const isMuted = this.engine.isMuted();
 
     this.hudLayer.innerHTML = `
@@ -1626,6 +1650,13 @@ export class UIManager {
               aria-label="切换特效清晰度"
               title="切换特效清晰度"
             >${VFX_MODE_META[vfxMode].short}</button>
+            <button
+              class="hud-haptics-btn"
+              id="hud-haptics-btn"
+              data-haptics-level="${hapticsLevel}"
+              aria-label="切换震动强度"
+              title="切换震动强度"
+            >${HAPTICS_META[hapticsLevel].short}</button>
             <button class="hud-ctrl-btn" id="hud-mute-btn" aria-label="音效">${isMuted ? '🔇' : '🔊'}</button>
             <button class="hud-ctrl-btn" id="hud-pause-btn" aria-label="暂停">⏸</button>
           </div>
@@ -1653,13 +1684,25 @@ export class UIManager {
           </div>
         </div>
 
-        <div class="hud-boss-bar" id="hud-boss" style="display:none;">
+        <div class="hud-boss-bar" id="hud-boss" data-phase="1" style="display:none;">
           <div class="hud-boss-head">
-            <span id="hud-boss-name">OMEGA NEXUS</span>
-            <span class="mono" id="hud-boss-hp">100%</span>
+            <div class="hud-boss-title-wrap">
+              <span id="hud-boss-name">OMEGA NEXUS</span>
+              <span class="hud-boss-shield-pill" id="hud-boss-shield" style="display:none;">🛡 护盾</span>
+            </div>
+            <div class="hud-boss-meta">
+              <div class="hud-boss-phases" id="hud-boss-phases" style="display:none;">
+                <span class="boss-phase-pip" data-phase="1">P1</span>
+                <span class="boss-phase-pip" data-phase="2">P2</span>
+                <span class="boss-phase-pip" data-phase="3">P3</span>
+              </div>
+              <span class="mono" id="hud-boss-hp">100%</span>
+            </div>
           </div>
           <div class="hud-boss-track">
             <div class="hud-boss-fill" id="hud-boss-fill" style="width:100%;"></div>
+            <span class="boss-phase-mark" style="left:33.33%;"></span>
+            <span class="boss-phase-mark" style="left:66.67%;"></span>
           </div>
         </div>
 
@@ -1697,6 +1740,7 @@ export class UIManager {
       timerText: q('hud-timer'),
       biomeChip: q('hud-biome'),
       vfxBtn: q<HTMLButtonElement>('hud-vfx-btn'),
+      hapticsBtn: q<HTMLButtonElement>('hud-haptics-btn'),
       muteBtn: q<HTMLButtonElement>('hud-mute-btn'),
       hpFill: q('hud-hp-fill'),
       hpText: q('hud-hp-text'),
@@ -1708,6 +1752,11 @@ export class UIManager {
       objectiveFill: q('hud-obj-fill'),
       bossWrap: q('hud-boss'),
       bossName: q('hud-boss-name'),
+      bossShield: q('hud-boss-shield'),
+      bossPhases: q('hud-boss-phases'),
+      bossPhasePips: Array.from(
+        this.hudLayer.querySelectorAll<HTMLElement>('#hud-boss-phases .boss-phase-pip'),
+      ),
       bossHpText: q('hud-boss-hp'),
       bossFill: q('hud-boss-fill'),
       bossWarn: q('hud-boss-warn'),
@@ -1727,6 +1776,14 @@ export class UIManager {
       e.stopPropagation();
       const next = this.cycleVfxMode();
       this.pushBattleToast(VFX_MODE_META[next].label);
+    });
+
+    const hapticsBtn = this.hudRefs.hapticsBtn;
+    hapticsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    hapticsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = this.cycleHapticsLevel();
+      this.pushBattleToast(HAPTICS_META[next].label);
     });
 
     const muteBtn = this.hudRefs.muteBtn;
@@ -1855,11 +1912,28 @@ export class UIManager {
       r.objectiveWrap.style.display = 'none';
     }
 
-    // Boss HP Bar
+    // Boss HP Bar (Phase P1/P2/P3 + Shielded badge)
     if (snap.boss) {
       const pct = Math.max(0, Math.min(100, (snap.boss.hp / Math.max(1, snap.boss.maxHp)) * 100));
+      const hasPhases = snap.boss.isFinal || snap.bossPhase !== undefined;
+      const phase: 1 | 2 | 3 =
+        snap.bossPhase ?? (snap.boss.isFinal ? (pct <= 33 ? 3 : pct <= 66 ? 2 : 1) : 1);
+      const shielded = Boolean(snap.bossShielded);
+
       r.bossWrap.style.display = 'block';
+      r.bossWrap.dataset.phase = String(phase);
+      r.bossWrap.dataset.hasPhases = hasPhases ? '1' : '0';
+      r.bossWrap.classList.toggle('shielded', shielded);
       r.bossName.textContent = `☠ ${snap.boss.name}`;
+      r.bossShield.style.display = shielded ? 'inline-flex' : 'none';
+      r.bossPhases.style.display = hasPhases ? 'inline-flex' : 'none';
+      if (hasPhases) {
+        for (const pip of r.bossPhasePips) {
+          const p = Number(pip.dataset.phase);
+          pip.classList.toggle('active', p === phase);
+          pip.classList.toggle('cleared', p < phase);
+        }
+      }
       r.bossHpText.textContent = `${Math.ceil(pct)}%`;
       r.bossFill.style.width = `${pct.toFixed(1)}%`;
     } else {
@@ -2104,6 +2178,7 @@ export class UIManager {
 
   private selectUpgrade(choiceId: string): void {
     this.pendingChoices = [];
+    this.engine.feel.hapticImpact('tick');
     this.engine.applyUpgradeChoice(choiceId);
   }
 
@@ -2192,6 +2267,7 @@ export class UIManager {
       cells[cellIdx]?.classList.add('lit');
       const progress = stepCount / Math.max(1, totalSteps);
       this.engine.audio.playRouletteTick(0.85 + progress * 0.7);
+      this.engine.feel.hapticImpact('tick');
 
       const revealSlot = Math.floor(
         ((stepCount - 8) / Math.max(1, totalSteps - 8)) * winnerIndices.length,
@@ -2206,8 +2282,10 @@ export class UIManager {
             this.appendChestRewardRow(won);
             if (won.kind === 'evolution') {
               this.engine.audio.playEvo();
+              this.engine.feel.hapticImpact('jackpot');
             } else {
               this.engine.audio.playPickupSpecial();
+              this.engine.feel.hapticImpact('crit');
             }
           }
         }
@@ -2275,6 +2353,7 @@ export class UIManager {
     } else {
       this.engine.audio.playJackpot();
     }
+    this.engine.feel.hapticImpact('jackpot');
 
     const skipBtn = this.modalLayer.querySelector<HTMLButtonElement>('#chest-skip-btn');
     const claimBtn = this.modalLayer.querySelector<HTMLButtonElement>('#chest-claim-btn');
@@ -2296,6 +2375,7 @@ export class UIManager {
   private showPauseModal(): void {
     const snap = this.engine.getHudSnapshot();
     const vfxMode = this.getVfxMode();
+    const hapticsLevel = this.getHapticsLevel();
 
     const weaponChips = snap.weapons
       .map(
@@ -2323,9 +2403,10 @@ export class UIManager {
 
           <button class="btn-neon" data-action="resume-run">▶ 继续割草</button>
 
-          <div class="action-row">
-            <button class="btn-ghost" data-action="pause-vfx">${VFX_MODE_META[vfxMode].label}</button>
-            <button class="btn-ghost" data-action="pause-mute">${this.engine.isMuted() ? '🔇 音效：关' : '🔊 音效：开'}</button>
+          <div class="action-row-3">
+            <button class="btn-ghost btn-sm" data-action="pause-vfx">${VFX_MODE_META[vfxMode].short}</button>
+            <button class="btn-ghost btn-sm" data-action="pause-haptics">${HAPTICS_META[hapticsLevel].label}</button>
+            <button class="btn-ghost btn-sm" data-action="pause-mute">${this.engine.isMuted() ? '🔇 静音' : '🔊 音效'}</button>
           </div>
 
           <button class="btn-danger btn-sm" style="width:100%;" data-action="abandon-run">🏳 结算撤离</button>
@@ -2341,6 +2422,13 @@ export class UIManager {
       .querySelector('[data-action="pause-vfx"]')
       ?.addEventListener('click', () => {
         this.cycleVfxMode();
+        this.showPauseModal();
+      });
+
+    this.modalLayer
+      .querySelector('[data-action="pause-haptics"]')
+      ?.addEventListener('click', () => {
+        this.cycleHapticsLevel();
         this.showPauseModal();
       });
 

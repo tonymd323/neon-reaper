@@ -1,6 +1,7 @@
 import { BIOMES, CHARACTERS } from '../data/catalog';
+import { BiomeTiles } from './BiomeTiles';
 import { GlowSprites, type GlowColorKey } from './GlowSprites';
-import { SpriteAtlas, type EnemySpriteKey } from './SpriteAtlas';
+import { SpriteAtlas, type AnimFrame, type EnemySpriteKey } from './SpriteAtlas';
 import type { VirtualJoystickState } from '../systems/InputController';
 import type {
   BiomeId,
@@ -93,6 +94,7 @@ export class NeonRenderer {
   private dpr = 1;
   private glows = new GlowSprites();
   private sprites = new SpriteAtlas();
+  private biomeTiles = new BiomeTiles();
   private heroTrail: Array<{ x: number; y: number; t: number }> = [];
   private lastTrailTime = -1;
   private lastPlayerFacingSign = 1;
@@ -102,6 +104,7 @@ export class NeonRenderer {
     this.ctx = canvas.getContext('2d', { alpha: false });
     this.glows.init();
     this.sprites.init();
+    this.biomeTiles.init();
     this.resize();
   }
 
@@ -154,22 +157,21 @@ export class NeonRenderer {
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, w, h);
 
-    // World camera transform
+    // World camera transform (STRICTLY NO camera rotation for anti-dizziness)
     const camX = scene.camera.x - scene.camera.shakeX;
     const camY = scene.camera.y - scene.camera.shakeY;
 
     ctx.save();
     ctx.translate(w * 0.5, h * 0.5);
-    if (Math.abs(scene.camera.shakeAngle) > 0.0005) {
-      ctx.rotate(scene.camera.shakeAngle);
-    }
     ctx.translate(-camX, -camY);
 
     // =========================================================================
-    // LAYER 1: Dimmer Biome Grid Floor, Arena Boundary, Hazards, Objectives, Telegraphs
+    // LAYER 1: Textured Biome Floor, Atmospheric Motes, Energy Fence, Hazards, Objectives, Telegraphs
     // =========================================================================
-    this.drawBiomeGrid(ctx, camX, camY, w, h, scene.time, pal);
-    this.drawArenaBoundary(ctx, scene.arenaRadius, pal.primary, scene.time);
+    this.biomeTiles.drawFloor(ctx, scene.biome, camX, camY, w, h, scene.time, pal);
+    this.drawAmbientMotes(ctx, scene.biome, camX, camY, w, h, scene.time, vfx);
+    this.drawBossFightPerimeter(ctx, scene.enemies, scene.time);
+    this.drawArenaBoundary(ctx, scene.arenaRadius, pal.primary, pal.secondary, camX, camY, w, h, scene.time);
     this.drawHazards(ctx, scene.hazards, camX, camY, w, h, scene.time);
 
     if (scene.activeObjective && !scene.activeObjective.completed && !scene.activeObjective.failed) {
@@ -288,64 +290,147 @@ export class NeonRenderer {
     };
   }
 
-  private drawBiomeGrid(
+  private drawAmbientMotes(
     ctx: CanvasRenderingContext2D,
+    biome: BiomeId,
     camX: number,
     camY: number,
     w: number,
     h: number,
     time: number,
-    pal: { grid: string; gridAccent: string; primary: string },
+    vfx: VfxBudgetProfile,
   ): void {
-    const cell = 64;
-    const halfW = w * 0.62;
-    const halfH = h * 0.62;
-    const startX = Math.floor((camX - halfW) / cell) * cell;
-    const endX = Math.ceil((camX + halfW) / cell) * cell;
-    const startY = Math.floor((camY - halfH) / cell) * cell;
-    const endY = Math.ceil((camY + halfH) / cell) * cell;
+    if (vfx.minimalOnly) return;
 
-    // Slightly lower-contrast floor grid so dark-outlined characters pop cleanly
+    const cell = 128;
+    const halfW = w * 0.56 + cell;
+    const halfH = h * 0.56 + cell;
+    const minCX = Math.floor((camX - halfW) / cell);
+    const maxCX = Math.ceil((camX + halfW) / cell);
+    const minCY = Math.floor((camY - halfH) / cell);
+    const maxCY = Math.ceil((camY + halfH) / cell);
+
     ctx.save();
-    ctx.strokeStyle = pal.grid;
-    ctx.globalAlpha = 0.58;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = startX; x <= endX; x += cell) {
-      ctx.moveTo(x, startY);
-      ctx.lineTo(x, endY);
-    }
-    for (let y = startY; y <= endY; y += cell) {
-      ctx.moveTo(startX, y);
-      ctx.lineTo(endX, y);
-    }
-    ctx.stroke();
+    for (let cx = minCX; cx <= maxCX; cx++) {
+      for (let cy = minCY; cy <= maxCY; cy++) {
+        // Deterministic fast hash per world cell (zero allocations)
+        const h1 = Math.sin(cx * 127.1 + cy * 311.7) * 43758.5453;
+        const r1 = h1 - Math.floor(h1);
+        if (r1 > 0.62) continue;
 
-    // Major cyber grid accents every 4 cells
-    const major = cell * 4;
-    const mStartX = Math.floor((camX - halfW) / major) * major;
-    const mStartY = Math.floor((camY - halfH) / major) * major;
-    ctx.strokeStyle = pal.gridAccent;
-    ctx.globalAlpha = 0.09 + Math.sin(time * 2) * 0.02;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    for (let x = mStartX; x <= endX; x += major) {
-      ctx.moveTo(x, startY);
-      ctx.lineTo(x, endY);
-    }
-    for (let y = mStartY; y <= endY; y += major) {
-      ctx.moveTo(startX, y);
-      ctx.lineTo(endX, y);
-    }
-    ctx.stroke();
+        const h2 = Math.sin(cx * 269.5 + cy * 183.3) * 43758.5453;
+        const r2 = h2 - Math.floor(h2);
+        const h3 = Math.sin(cx * 419.2 + cy * 371.9) * 43758.5453;
+        const r3 = h3 - Math.floor(h3);
 
-    // Subtle neon intersection nodes
-    ctx.fillStyle = pal.primary;
-    ctx.globalAlpha = 0.18;
-    for (let x = mStartX; x <= endX; x += major) {
-      for (let y = mStartY; y <= endY; y += major) {
-        ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+        const baseX = cx * cell + r1 * cell;
+        const baseY = cy * cell + r2 * cell;
+        const twinkle = 0.45 + 0.55 * Math.sin(time * (2.2 + r3 * 2.5) + r1 * 12);
+
+        if (biome === 'plasma_reactor') {
+          // Rising warm embers drifting upward
+          const driftY = -((time * (24 + r3 * 18) + r2 * cell) % cell);
+          const driftX = Math.sin(time * 2.4 + r1 * 10) * 10;
+          const x = baseX + driftX;
+          const y = baseY + driftY + cell * 0.5;
+          ctx.globalAlpha = 0.24 * twinkle;
+          ctx.fillStyle = r3 > 0.5 ? '#ffab00' : '#ff6d00';
+          ctx.beginPath();
+          ctx.arc(x, y, 1.3 + r3 * 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (biome === 'cryo_datastream') {
+          // Drifting translucent frost & snow flecks
+          const driftX = ((time * (14 + r3 * 10) + r1 * cell) % cell) - cell * 0.5;
+          const driftY = ((time * (12 + r2 * 8) + r2 * cell) % cell) - cell * 0.5;
+          const x = baseX + driftX;
+          const y = baseY + driftY;
+          ctx.globalAlpha = 0.2 * twinkle;
+          ctx.fillStyle = '#d8f9ff';
+          const sz = 1.4 + r3 * 1.4;
+          ctx.beginPath();
+          ctx.moveTo(x, y - sz);
+          ctx.lineTo(x + sz, y);
+          ctx.lineTo(x, y + sz);
+          ctx.lineTo(x - sz, y);
+          ctx.closePath();
+          ctx.fill();
+        } else if (biome === 'void_singularity') {
+          // Softly twinkling violet & astral-gold cosmic starlight motes
+          const orbit = time * (0.4 + r3 * 0.5) + r1 * 6.28;
+          const x = baseX + Math.cos(orbit) * 8;
+          const y = baseY + Math.sin(orbit) * 8;
+          ctx.globalAlpha = 0.24 * twinkle;
+          ctx.fillStyle = r3 > 0.72 ? '#ffd54f' : '#d8b4fe';
+          const sz = 1.1 + r3 * 1.3;
+          ctx.beginPath();
+          ctx.arc(x, y, sz, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // neon_ruins: subtle floating cyan cyber-dust & tiny data-specks
+          const x = baseX + Math.sin(time * 1.1 + r2 * 8) * 9;
+          const y = baseY + Math.cos(time * 0.9 + r1 * 8) * 9;
+          ctx.globalAlpha = 0.18 * twinkle;
+          ctx.fillStyle = r3 > 0.8 ? '#ff2e7a' : '#00f0ff';
+          const sz = 1.4 + r3 * 1.2;
+          ctx.fillRect(x - sz * 0.5, y - sz * 0.5, sz, sz);
+        }
       }
+    }
+    ctx.restore();
+  }
+
+  private drawBossFightPerimeter(
+    ctx: CanvasRenderingContext2D,
+    enemies: EnemyEntity[],
+    time: number,
+  ): void {
+    let activeBoss: EnemyEntity | null = null;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.alive && e.isBoss) {
+        activeBoss = e;
+        break;
+      }
+    }
+    if (!activeBoss) return;
+
+    const bossExt = activeBoss as EnemyEntity & { bossPhase?: number };
+    const hpRatio = activeBoss.hp / Math.max(1, activeBoss.maxHp);
+    const phase =
+      typeof bossExt.bossPhase === 'number'
+        ? bossExt.bossPhase
+        : hpRatio <= 0.35
+          ? 3
+          : hpRatio <= 0.68
+            ? 2
+            : 1;
+
+    const ringR = 260;
+    const pulse = 0.5 + 0.5 * Math.sin(time * (phase >= 3 ? 8 : 4.5));
+    const ringColor = phase >= 3 ? '#ffea00' : '#ff1744';
+
+    ctx.save();
+    ctx.translate(activeBoss.x, activeBoss.y);
+
+    // Subtle outer tactical boss engagement ring
+    ctx.strokeStyle = ringColor;
+    ctx.globalAlpha = 0.12 + pulse * 0.08;
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([18, 14]);
+    ctx.beginPath();
+    ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Slowly rotating cardinal warning brackets
+    ctx.setLineDash([]);
+    ctx.rotate(time * (phase >= 3 ? 0.5 : 0.25));
+    ctx.globalAlpha = 0.22 + pulse * 0.12;
+    ctx.lineWidth = 2.8;
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, ringR + 6, a - 0.16, a + 0.16);
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -353,17 +438,121 @@ export class NeonRenderer {
   private drawArenaBoundary(
     ctx: CanvasRenderingContext2D,
     arenaRadius: number,
-    color: string,
+    primaryColor: string,
+    secondaryColor: string,
+    camX: number,
+    camY: number,
+    w: number,
+    h: number,
     time: number,
   ): void {
+    // Quick radial culling: skip if entire viewport is well inside the arena
+    const camDist = Math.hypot(camX, camY);
+    const viewDiag = Math.hypot(w, h) * 0.58 + 90;
+    if (camDist + viewDiag < arenaRadius - 30) return;
+
+    const pylonCount = Math.max(24, Math.round((Math.PI * 2 * arenaRadius) / 140));
+    const step = (Math.PI * 2) / pylonCount;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 4.5);
+
     ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 4;
-    ctx.globalAlpha = 0.42 + Math.sin(time * 3) * 0.1;
-    ctx.setLineDash([22, 14]);
+
+    // Subtle danger haze just outside the fence
+    ctx.strokeStyle = secondaryColor;
+    ctx.globalAlpha = 0.12 + pulse * 0.06;
+    ctx.lineWidth = 24;
     ctx.beginPath();
-    ctx.arc(0, 0, arenaRadius, 0, Math.PI * 2);
+    ctx.arc(0, 0, arenaRadius + 14, 0, Math.PI * 2);
     ctx.stroke();
+
+    const padX = w * 0.6 + 160;
+    const padY = h * 0.6 + 160;
+
+    // Segmented energy fence beams + warning pylons (frustum culled per segment)
+    for (let i = 0; i < pylonCount; i++) {
+      const a1 = i * step;
+      const a2 = (i + 1) * step;
+      const x1 = Math.cos(a1) * arenaRadius;
+      const y1 = Math.sin(a1) * arenaRadius;
+      const x2 = Math.cos(a2) * arenaRadius;
+      const y2 = Math.sin(a2) * arenaRadius;
+
+      const midX = (x1 + x2) * 0.5;
+      const midY = (y1 + y2) * 0.5;
+      if (Math.abs(midX - camX) > padX || Math.abs(midY - camY) > padY) continue;
+
+      // Outer energy glow beam
+      ctx.globalAlpha = 0.24 + pulse * 0.12;
+      ctx.strokeStyle = primaryColor;
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+
+      // Dual parallel crisp fence laser rails
+      const nx = Math.cos((a1 + a2) * 0.5) * 3.5;
+      const ny = Math.sin((a1 + a2) * 0.5) * 3.5;
+      ctx.globalAlpha = 0.72 + pulse * 0.2;
+      ctx.strokeStyle = primaryColor;
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(x1 + nx, y1 + ny);
+      ctx.lineTo(x2 + nx, y2 + ny);
+      ctx.moveTo(x1 - nx, y1 - ny);
+      ctx.lineTo(x2 - nx, y2 - ny);
+      ctx.stroke();
+
+      // Animated traveling energy pulse packet along the fence segment
+      const t = (time * 1.4 + i * 0.27) % 1;
+      const px = x1 + (x2 - x1) * t;
+      const py = y1 + (y2 - y1) * t;
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Armored octagonal Warning Pylon at vertex (x1, y1)
+      ctx.save();
+      ctx.translate(x1, y1);
+      ctx.globalAlpha = 1;
+
+      // Ground drop shadow
+      ctx.fillStyle = 'rgba(2, 4, 12, 0.72)';
+      ctx.beginPath();
+      ctx.arc(3, 5, 11.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Dark metallic octagonal pylon base
+      this.tracePolygon(ctx, 8, 10.5, Math.PI / 8);
+      ctx.fillStyle = '#141e33';
+      ctx.fill();
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Beveled upper pylon cap + hazard rim
+      this.tracePolygon(ctx, 8, 7.2, Math.PI / 8);
+      ctx.fillStyle = '#263654';
+      ctx.fill();
+      ctx.strokeStyle = primaryColor;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Pulsing warning beacon light on top
+      const beaconOn = Math.sin(time * 6 + i * 0.9) > 0;
+      ctx.fillStyle = beaconOn ? secondaryColor : primaryColor;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-0.8, -0.8, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     ctx.restore();
   }
 
@@ -376,8 +565,8 @@ export class NeonRenderer {
     h: number,
     time: number,
   ): void {
-    const padX = w * 0.65 + 160;
-    const padY = h * 0.65 + 160;
+    const padX = w * 0.65 + 180;
+    const padY = h * 0.65 + 180;
 
     for (let i = 0; i < hazards.length; i++) {
       const hz = hazards[i];
@@ -387,124 +576,759 @@ export class NeonRenderer {
       ctx.translate(hz.x, hz.y);
 
       if (hz.type === 'energy_pillar') {
-        this.glows.draw(ctx, 'cyan', 0, 0, hz.radius * 1.65, 0.24, true);
-        ctx.fillStyle = '#0e1d3a';
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2.5;
-        this.tracePolygon(ctx, 8, hz.radius, Math.PI / 8);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#00f0ff';
-        ctx.globalAlpha = 0.68 + Math.sin(time * 4 + hz.x) * 0.16;
-        this.tracePolygon(ctx, 8, hz.radius * 0.42, -time * 0.5);
-        ctx.fill();
+        this.drawEnergyPillarHazard(ctx, hz, time);
       } else if (hz.type === 'lava_fissure') {
-        if (hz.isActive) {
-          this.glows.draw(ctx, 'orange', 0, 0, hz.radius * 1.15, 0.36, true);
-          ctx.fillStyle = 'rgba(255, 61, 0, 0.28)';
-          ctx.beginPath();
-          ctx.arc(0, 0, hz.radius, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.strokeStyle = '#ffab00';
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.arc(0, 0, hz.radius * (0.94 + Math.sin(time * 10) * 0.04), 0, Math.PI * 2);
-          ctx.stroke();
-        } else if (hz.isTelegraphing) {
-          const pulse = 0.5 + 0.5 * Math.sin(time * 18);
-          ctx.fillStyle = `rgba(255, 80, 0, ${0.12 + pulse * 0.14})`;
-          ctx.beginPath();
-          ctx.arc(0, 0, hz.radius, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = '#ff6d00';
-          ctx.setLineDash([10, 8]);
-          ctx.lineWidth = 2.5;
-          ctx.stroke();
-        } else {
-          ctx.strokeStyle = 'rgba(255, 109, 0, 0.2)';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.arc(0, 0, hz.radius, 0, Math.PI * 2);
-          ctx.stroke();
-        }
+        this.drawLavaFissureHazard(ctx, hz, time);
       } else if (hz.type === 'cryo_boost') {
-        ctx.fillStyle = 'rgba(56, 249, 215, 0.1)';
-        ctx.strokeStyle = '#38f9d7';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(0, 0, hz.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.rotate(hz.angle);
-        ctx.strokeStyle = '#a5f3fc';
-        ctx.lineWidth = 3;
-        const shift = ((time * 48) % 36) - 18;
-        for (let k = -1; k <= 1; k++) {
-          const ox = k * 24 + shift * 0.5;
-          ctx.beginPath();
-          ctx.moveTo(ox - 10, -14);
-          ctx.lineTo(ox + 6, 0);
-          ctx.lineTo(ox - 10, 14);
-          ctx.stroke();
-        }
+        this.drawCryoBoostHazard(ctx, hz, time);
       } else if (hz.type === 'cryo_slow') {
-        ctx.fillStyle = 'rgba(118, 228, 255, 0.11)';
-        ctx.strokeStyle = 'rgba(165, 243, 252, 0.55)';
-        ctx.lineWidth = 2;
-        this.tracePolygon(ctx, 6, hz.radius, time * 0.15);
-        ctx.fill();
-        ctx.stroke();
+        this.drawCryoSlowHazard(ctx, hz, time);
       } else if (hz.type === 'void_vortex') {
-        if (hz.isActive) {
-          this.glows.draw(ctx, 'purple', 0, 0, hz.radius * 1.1, 0.34, true);
-          ctx.rotate(hz.angle);
-          ctx.strokeStyle = '#d946ef';
-          ctx.lineWidth = 2.4;
-          for (let arm = 0; arm < 3; arm++) {
-            ctx.beginPath();
-            for (let s = 0; s <= 12; s++) {
-              const t = s / 12;
-              const ang = (arm * Math.PI * 2) / 3 + t * 2.2;
-              const r = hz.radius * (1 - t * 0.85);
-              if (s === 0) ctx.moveTo(Math.cos(ang) * r, Math.sin(ang) * r);
-              else ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r);
-            }
-            ctx.stroke();
-          }
-        } else if (hz.isTelegraphing) {
-          ctx.strokeStyle = '#c084fc';
-          ctx.setLineDash([8, 8]);
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(0, 0, hz.radius, 0, Math.PI * 2);
-          ctx.stroke();
-        } else {
-          ctx.strokeStyle = 'rgba(180, 76, 255, 0.16)';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.arc(0, 0, hz.radius, 0, Math.PI * 2);
-          ctx.stroke();
-        }
+        this.drawVoidVortexHazard(ctx, hz, time);
       } else if (hz.type === 'overclock_ring') {
-        this.glows.draw(ctx, 'gold', 0, 0, hz.radius * 1.05, 0.2, true);
-        ctx.fillStyle = 'rgba(255, 213, 79, 0.08)';
-        ctx.strokeStyle = '#ffd54f';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.arc(0, 0, hz.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.strokeStyle = '#ff2e7a';
-        ctx.lineWidth = 1.6;
-        this.tracePolygon(ctx, 6, hz.radius * 0.72, -time * 0.9);
-        ctx.stroke();
+        this.drawOverclockAltarHazard(ctx, hz, time);
       }
 
       ctx.restore();
+    }
+  }
+
+  /**
+   * 1. ENERGY PILLAR: 2.5D extruded cyber monolith with ground drop shadow,
+   * vertical side wall with glowing vents, beveled top cap, corner bolts & reactor core.
+   */
+  private drawEnergyPillarHazard(
+    ctx: CanvasRenderingContext2D,
+    hz: StageHazard,
+    time: number,
+  ): void {
+    const r = hz.radius;
+    const extrudeH = Math.max(12, Math.min(20, r * 0.42));
+    const pulse = 0.5 + 0.5 * Math.sin(time * 4.2 + hz.x * 0.03);
+
+    // Subtle floor aura
+    this.glows.draw(ctx, 'cyan', 0, 2, r * 1.65, 0.22 + pulse * 0.06, true);
+
+    // 1. Ground drop shadow offset down-right
+    ctx.fillStyle = 'rgba(2, 5, 14, 0.68)';
+    ctx.beginPath();
+    ctx.ellipse(6, 7, r * 1.08, r * 0.86, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Base mounting plinth resting on floor
+    this.tracePolygon(ctx, 8, r * 1.04, Math.PI / 8);
+    ctx.fillStyle = '#091122';
+    ctx.fill();
+    ctx.strokeStyle = '#040710';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // 3. Extruded 2.5D vertical side walls (connecting lower front faces to raised top cap)
+    const basePts: Array<[number, number]> = [];
+    const topPts: Array<[number, number]> = [];
+    for (let k = 0; k < 8; k++) {
+      const ang = Math.PI / 8 + (k / 8) * Math.PI * 2;
+      basePts.push([Math.cos(ang) * r, Math.sin(ang) * r]);
+      topPts.push([Math.cos(ang) * r * 0.94, Math.sin(ang) * r * 0.94 - extrudeH]);
+    }
+
+    // Front-facing side facets (k = 0..3 are bottom/front in screen space)
+    for (let k = 0; k < 4; k++) {
+      const next = (k + 1) % 8;
+      const faceShade = k === 1 || k === 2 ? '#162747' : '#0f1c36';
+      ctx.beginPath();
+      ctx.moveTo(basePts[k][0], basePts[k][1]);
+      ctx.lineTo(basePts[next][0], basePts[next][1]);
+      ctx.lineTo(topPts[next][0], topPts[next][1]);
+      ctx.lineTo(topPts[k][0], topPts[k][1]);
+      ctx.closePath();
+      ctx.fillStyle = faceShade;
+      ctx.fill();
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Glowing vertical cyan cooling vent slit on each visible side wall
+      const mx = (basePts[k][0] + basePts[next][0]) * 0.5;
+      const myBot = (basePts[k][1] + basePts[next][1]) * 0.5;
+      const myTop = (topPts[k][1] + topPts[next][1]) * 0.5;
+      ctx.strokeStyle = `rgba(0, 240, 255, ${0.42 + pulse * 0.35})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(mx, myTop + 3);
+      ctx.lineTo(mx, myBot - 3);
+      ctx.stroke();
+    }
+
+    // 4. Raised beveled octagonal top cap
+    ctx.save();
+    ctx.translate(0, -extrudeH);
+    const capGrad = ctx.createLinearGradient(-r, -r, r, r);
+    capGrad.addColorStop(0, '#334e7a');
+    capGrad.addColorStop(0.5, '#192a4d');
+    capGrad.addColorStop(1, '#0b1428');
+    this.tracePolygon(ctx, 8, r * 0.94, Math.PI / 8);
+    ctx.fillStyle = capGrad;
+    ctx.fill();
+    ctx.strokeStyle = '#050811';
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+
+    // Inner beveled rim highlight
+    this.tracePolygon(ctx, 8, r * 0.82, Math.PI / 8);
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.42)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // 4 Metallic corner bolts on top cap
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2 + Math.PI / 4;
+      const bx = Math.cos(ang) * r * 0.68;
+      const by = Math.sin(ang) * r * 0.68;
+      ctx.fillStyle = '#050811';
+      ctx.beginPath();
+      ctx.arc(bx, by, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(bx - 0.5, by - 0.5, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Recessed energy reactor housing & rotating glowing crystal core
+    this.tracePolygon(ctx, 8, r * 0.5, Math.PI / 8);
+    ctx.fillStyle = '#060c1a';
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.fillStyle = '#00f0ff';
+    ctx.globalAlpha = 0.72 + pulse * 0.25;
+    this.tracePolygon(ctx, 4, r * 0.36, time * 0.8);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /**
+   * 2. LAVA FISSURE: Jagged fractured volcanic crust cracks; glowing telegraph
+   * with caution corner brackets & rising smoke/embers; active churning magma core!
+   */
+  private drawLavaFissureHazard(
+    ctx: CanvasRenderingContext2D,
+    hz: StageHazard,
+    time: number,
+  ): void {
+    const r = hz.radius;
+    const seed = Math.abs(Math.sin(hz.x * 0.13 + hz.y * 0.29)) * 100;
+
+    // Helper: trace jagged fractured volcanic crater polygon
+    const traceCrater = (radScale: number) => {
+      const pts = 12;
+      ctx.beginPath();
+      for (let k = 0; k < pts; k++) {
+        const ang = (k / pts) * Math.PI * 2;
+        const jag = 0.86 + 0.22 * Math.sin(k * 3.7 + seed);
+        const px = Math.cos(ang) * r * radScale * jag;
+        const py = Math.sin(ang) * r * radScale * jag;
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    };
+
+    // Helper: draw 6 branching fractured volcanic floor cracks
+    const drawCracks = (color: string, lw: number) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let c = 0; c < 6; c++) {
+        const baseA = (c / 6) * Math.PI * 2 + (seed % 1);
+        const r1 = r * 0.34;
+        const r2 = r * 0.68;
+        const r3 = r * 0.96;
+        const j1 = Math.sin(c * 2.1 + seed) * 0.24;
+        const j2 = Math.cos(c * 1.7 + seed) * 0.22;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(baseA + j1) * r1, Math.sin(baseA + j1) * r1);
+        ctx.lineTo(Math.cos(baseA - j2) * r2, Math.sin(baseA - j2) * r2);
+        ctx.lineTo(Math.cos(baseA + j1 * 0.5) * r3, Math.sin(baseA + j1 * 0.5) * r3);
+        ctx.stroke();
+      }
+    };
+
+    if (hz.isActive) {
+      // ACTIVE: Layered churning molten magma core + bright lava veins + erupting flame sparks!
+      const boil = Math.sin(time * 9 + seed) * 0.05;
+      this.glows.draw(ctx, 'orange', 0, 0, r * 1.28, 0.42, true);
+
+      // Scorched volcanic crust rim
+      traceCrater(1.04);
+      ctx.fillStyle = '#1b080a';
+      ctx.fill();
+      ctx.strokeStyle = '#ff6d00';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Churning layered molten magma interior
+      traceCrater(0.92 + boil);
+      const magmaGrad = ctx.createRadialGradient(
+        Math.cos(time * 3) * r * 0.12,
+        Math.sin(time * 2.5) * r * 0.12,
+        r * 0.08,
+        0,
+        0,
+        r * 0.95,
+      );
+      magmaGrad.addColorStop(0, '#fff7cc');
+      magmaGrad.addColorStop(0.28, '#ffab00');
+      magmaGrad.addColorStop(0.65, '#ff3d00');
+      magmaGrad.addColorStop(1, '#7f1d1d');
+      ctx.fillStyle = magmaGrad;
+      ctx.fill();
+
+      // Floating dark charred crust islands churning over the magma
+      ctx.fillStyle = 'rgba(28, 8, 10, 0.72)';
+      for (let k = 0; k < 4; k++) {
+        const a = time * 0.45 + k * 1.57 + seed;
+        const dist = r * (0.42 + (k % 2) * 0.16);
+        ctx.beginPath();
+        ctx.ellipse(
+          Math.cos(a) * dist,
+          Math.sin(a) * dist,
+          r * 0.16,
+          r * 0.1,
+          a,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+
+      // Bright incandescent lava veins
+      drawCracks('#fff3b0', 2.4);
+
+      // Erupting flame sparks rising upward
+      for (let s = 0; s < 7; s++) {
+        const t = (time * 1.7 + s * 0.19 + seed * 0.1) % 1;
+        const sx = Math.cos(s * 2.3 + seed) * r * 0.65;
+        const sy = Math.sin(s * 2.3 + seed) * r * 0.45 - t * 34;
+        ctx.globalAlpha = (1 - t) * 0.9;
+        ctx.fillStyle = t < 0.4 ? '#fffbeb' : '#ff8a1e';
+        ctx.beginPath();
+        ctx.arc(sx, sy, (1 - t) * 3.4 + 1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (hz.isTelegraphing) {
+      // TELEGRAPH: Bright pulsing orange cracks + caution corner brackets + rising smoke/embers
+      const pulse = 0.5 + 0.5 * Math.sin(time * 18);
+
+      traceCrater(1.0);
+      ctx.fillStyle = `rgba(38, 10, 8, ${0.55 + pulse * 0.2})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255, 109, 0, ${0.55 + pulse * 0.4})`;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      // Bright glowing fractured cracks pulsing with magma pressure
+      drawCracks(`rgba(255, 138, 30, ${0.55 + pulse * 0.45})`, 3.6);
+      drawCracks(`rgba(255, 240, 160, ${0.4 + pulse * 0.55})`, 1.4);
+
+      // 4 crisp industrial caution corner brackets ([  ]) pulsing inward
+      const bDist = r * (1.06 - pulse * 0.08);
+      const bLen = Math.max(12, r * 0.28);
+      ctx.strokeStyle = pulse > 0.5 ? '#ffea00' : '#ff6d00';
+      ctx.lineWidth = 2.8;
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(sx * bDist, sy * (bDist - bLen));
+          ctx.lineTo(sx * bDist, sy * bDist);
+          ctx.lineTo(sx * (bDist - bLen), sy * bDist);
+          ctx.stroke();
+        }
+      }
+
+      // Rising warning smoke wisps & orange ember sparks
+      for (let e = 0; e < 5; e++) {
+        const t = (time * 1.2 + e * 0.23) % 1;
+        const ex = Math.cos(e * 1.9 + seed) * r * 0.5;
+        const ey = Math.sin(e * 1.9 + seed) * r * 0.35 - t * 26;
+        ctx.globalAlpha = (1 - t) * 0.35;
+        ctx.fillStyle = '#78350f';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 4 + t * 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = (1 - t) * 0.85;
+        ctx.fillStyle = '#ffab00';
+        ctx.beginPath();
+        ctx.arc(ex + 3, ey - 2, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else {
+      // DORMANT: Charred dark volcanic crust with faint smoldering cracks
+      traceCrater(1.0);
+      ctx.fillStyle = 'rgba(20, 7, 10, 0.45)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(180, 65, 25, 0.25)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      drawCracks('rgba(255, 90, 20, 0.22)', 1.8);
+    }
+  }
+
+  /**
+   * 3. CRYO BOOST: Metallic industrial speed-pad deck with glowing rim rails,
+   * animated scrolling bright cyan chevrons (>>>) & frosty slipstream streaks.
+   */
+  private drawCryoBoostHazard(
+    ctx: CanvasRenderingContext2D,
+    hz: StageHazard,
+    time: number,
+  ): void {
+    const r = hz.radius;
+    ctx.rotate(hz.angle);
+
+    const padW = r * 1.86;
+    const padH = r * 1.32;
+    const halfW = padW * 0.5;
+    const halfH = padH * 0.5;
+    const cut = 14;
+
+    // Chamfered industrial speed-pad metallic deck path
+    const traceDeck = (inset: number) => {
+      const hw = halfW - inset;
+      const hh = halfH - inset;
+      const c = Math.max(4, cut - inset * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(-hw + c, -hh);
+      ctx.lineTo(hw - c, -hh);
+      ctx.lineTo(hw, -hh + c);
+      ctx.lineTo(hw, hh - c);
+      ctx.lineTo(hw - c, hh);
+      ctx.lineTo(-hw + c, hh);
+      ctx.lineTo(-hw, hh - c);
+      ctx.lineTo(-hw, -hh + c);
+      ctx.closePath();
+    };
+
+    // Dark recessed steel deck frame
+    traceDeck(0);
+    const deckGrad = ctx.createLinearGradient(0, -halfH, 0, halfH);
+    deckGrad.addColorStop(0, '#102940');
+    deckGrad.addColorStop(0.5, '#071728');
+    deckGrad.addColorStop(1, '#102940');
+    ctx.fillStyle = deckGrad;
+    ctx.fill();
+    ctx.strokeStyle = '#050811';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Inner translucent icy track
+    traceDeck(5);
+    ctx.fillStyle = 'rgba(56, 249, 215, 0.08)';
+    ctx.fill();
+
+    // Twin glowing cyan/teal rim guide rails along top & bottom edges
+    for (const side of [-1, 1]) {
+      const ry = side * (halfH - 3.5);
+      ctx.strokeStyle = '#38f9d7';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(-halfW + cut, ry);
+      ctx.lineTo(halfW - cut, ry);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#e0fffa';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+
+    // Clip scrolling chevrons & frosty slipstream streaks inside the pad
+    ctx.save();
+    traceDeck(6);
+    ctx.clip();
+
+    // Frosty translucent slipstream speed streaks
+    ctx.strokeStyle = 'rgba(165, 243, 252, 0.28)';
+    ctx.lineWidth = 1.4;
+    for (let s = 0; s < 5; s++) {
+      const sy = -halfH + 12 + (s / 4) * (padH - 24);
+      const sx = ((time * 130 + s * 41) % (padW + 40)) - halfW - 20;
+      ctx.beginPath();
+      ctx.moveTo(sx - 18, sy);
+      ctx.lineTo(sx + 10, sy);
+      ctx.stroke();
+    }
+
+    // Animated scrolling bright cyan chevrons (>>>)
+    const spacing = 26;
+    const shift = (time * 68) % spacing;
+    const chevH = Math.min(22, halfH * 0.56);
+    for (let ox = -halfW - spacing + shift; ox <= halfW + spacing; ox += spacing) {
+      const distNorm = Math.max(0, 1 - Math.abs(ox) / (halfW + 10));
+      ctx.globalAlpha = 0.25 + distNorm * 0.7;
+
+      // Outer glow stroke
+      ctx.strokeStyle = '#00f0ff';
+      ctx.lineWidth = 5.2;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ox - 10, -chevH);
+      ctx.lineTo(ox + 7, 0);
+      ctx.lineTo(ox - 10, chevH);
+      ctx.stroke();
+
+      // Crisp bright core chevron
+      ctx.strokeStyle = '#e6fbff';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * 4. CRYO SLOW: Detailed crystalline ice-ring trap with jagged translucent
+   * ice shards around perimeter, geometric frost-star lattice & drifting cold mist.
+   */
+  private drawCryoSlowHazard(
+    ctx: CanvasRenderingContext2D,
+    hz: StageHazard,
+    time: number,
+  ): void {
+    const r = hz.radius;
+
+    // Frosted translucent hexagonal ice field base
+    const iceGrad = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, r);
+    iceGrad.addColorStop(0, 'rgba(186, 230, 253, 0.22)');
+    iceGrad.addColorStop(0.65, 'rgba(56, 189, 248, 0.12)');
+    iceGrad.addColorStop(1, 'rgba(14, 116, 144, 0.04)');
+    this.tracePolygon(ctx, 6, r, time * 0.08);
+    ctx.fillStyle = iceGrad;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(165, 243, 252, 0.5)';
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+
+    // Inner geometric frost-star / snowflake crystal lattice
+    ctx.save();
+    ctx.rotate(-time * 0.14);
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.42)';
+    ctx.lineWidth = 1.6;
+    for (let k = 0; k < 6; k++) {
+      const ang = (k / 6) * Math.PI * 2;
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(cos * r * 0.84, sin * r * 0.84);
+      // Snowflake branch barbs
+      const bx = cos * r * 0.54;
+      const by = sin * r * 0.54;
+      const b1 = ang + 0.65;
+      const b2 = ang - 0.65;
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + Math.cos(b1) * r * 0.2, by + Math.sin(b1) * r * 0.2);
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + Math.cos(b2) * r * 0.2, by + Math.sin(b2) * r * 0.2);
+      ctx.stroke();
+    }
+    this.tracePolygon(ctx, 6, r * 0.46, Math.PI / 6);
+    ctx.stroke();
+    ctx.restore();
+
+    // Ring of jagged translucent 2.5D perimeter ice crystal shards!
+    const shardCount = 8;
+    for (let k = 0; k < shardCount; k++) {
+      const ang = (k / shardCount) * Math.PI * 2 + 0.2;
+      const sx = Math.cos(ang) * r * 0.9;
+      const sy = Math.sin(ang) * r * 0.9;
+      const shardH = 11 + (k % 3) * 4;
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(ang + Math.PI * 0.5);
+
+      const sg = ctx.createLinearGradient(0, -shardH, 0, 4);
+      sg.addColorStop(0, 'rgba(224, 248, 255, 0.85)');
+      sg.addColorStop(0.5, 'rgba(118, 228, 255, 0.55)');
+      sg.addColorStop(1, 'rgba(14, 116, 144, 0.72)');
+      ctx.beginPath();
+      ctx.moveTo(-5.5, 3);
+      ctx.lineTo(0, -shardH);
+      ctx.lineTo(5.5, 3);
+      ctx.lineTo(0, 6);
+      ctx.closePath();
+      ctx.fillStyle = sg;
+      ctx.fill();
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // Bright ice crystal ridge highlight
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(0, -shardH + 1);
+      ctx.lineTo(0, 4);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Gently drifting cold mist puffs inside ring
+    for (let m = 0; m < 4; m++) {
+      const a = time * 0.55 + m * 1.57;
+      const mx = Math.cos(a) * r * 0.42;
+      const my = Math.sin(a) * r * 0.36;
+      ctx.fillStyle = 'rgba(205, 248, 255, 0.1)';
+      ctx.beginPath();
+      ctx.arc(mx, my, r * 0.26, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /**
+   * 5. VOID VORTEX: Dramatic rotating black-hole accretion disk with pitch-black
+   * event horizon center, glowing violet-magenta spiral arms, warped lensing ring
+   * and inward-pulled light specks!
+   */
+  private drawVoidVortexHazard(
+    ctx: CanvasRenderingContext2D,
+    hz: StageHazard,
+    time: number,
+  ): void {
+    const r = hz.radius;
+
+    if (hz.isActive) {
+      this.glows.draw(ctx, 'purple', 0, 0, r * 1.22, 0.38, true);
+
+      // Warped outer accretion disk halo
+      const diskGrad = ctx.createRadialGradient(0, 0, r * 0.18, 0, 0, r);
+      diskGrad.addColorStop(0, 'rgba(2, 1, 8, 0.96)');
+      diskGrad.addColorStop(0.28, 'rgba(88, 28, 135, 0.46)');
+      diskGrad.addColorStop(0.65, 'rgba(180, 76, 255, 0.18)');
+      diskGrad.addColorStop(1, 'rgba(180, 76, 255, 0)');
+      ctx.fillStyle = diskGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Warped elliptical gravitational lensing ring
+      ctx.save();
+      ctx.rotate(time * 0.9);
+      ctx.strokeStyle = 'rgba(232, 121, 249, 0.52)';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 0.95, r * 0.78, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // 4 glowing violet-magenta logarithmic spiral arms swirling inward
+      ctx.save();
+      ctx.rotate(hz.angle + time * 2.2);
+      for (let arm = 0; arm < 4; arm++) {
+        const baseA = (arm * Math.PI * 2) / 4;
+        ctx.strokeStyle = arm % 2 === 0 ? '#d946ef' : '#a855f7';
+        ctx.lineWidth = arm % 2 === 0 ? 2.8 : 2.0;
+        ctx.globalAlpha = 0.78;
+        ctx.beginPath();
+        for (let s = 0; s <= 14; s++) {
+          const t = s / 14;
+          const ang = baseA + t * 2.6;
+          const rad = r * (0.94 - t * 0.76);
+          const px = Math.cos(ang) * rad;
+          const py = Math.sin(ang) * rad;
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Inward-pulled light specks streaming into the singularity
+      for (let p = 0; p < 10; p++) {
+        const t = (time * 1.15 + p * 0.13) % 1;
+        const dist = r * (1 - t * 0.82);
+        const ang = p * 1.7 + t * 3.1;
+        const px = Math.cos(ang) * dist;
+        const py = Math.sin(ang) * dist;
+        ctx.globalAlpha = Math.sin(t * Math.PI) * 0.9;
+        ctx.fillStyle = p % 3 === 0 ? '#ffd54f' : '#f5d0fe';
+        ctx.beginPath();
+        ctx.arc(px, py, 1.5 + (1 - t) * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Bright photon-ring rim around pitch-black event horizon
+      const coreR = Math.max(12, r * 0.22);
+      ctx.strokeStyle = '#f0abfc';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, coreR + 2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#020107';
+      ctx.beginPath();
+      ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (hz.isTelegraphing) {
+      const pulse = 0.5 + 0.5 * Math.sin(time * 16);
+      ctx.strokeStyle = '#c084fc';
+      ctx.setLineDash([10, 8]);
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * (1.0 - pulse * 0.08), 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.strokeStyle = `rgba(217, 70, 239, ${0.4 + pulse * 0.4})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * (0.45 + (1 - pulse) * 0.35), 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = 'rgba(180, 76, 255, 0.2)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(20, 6, 36, 0.55)';
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(8, r * 0.16), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /**
+   * 6. OVERCLOCK ALTAR (overclock_ring): High-tech circular pedestal with 4 glowing
+   * perimeter pylons, counter-rotating geometric rune rings & rising golden energy column.
+   */
+  private drawOverclockAltarHazard(
+    ctx: CanvasRenderingContext2D,
+    hz: StageHazard,
+    time: number,
+  ): void {
+    const r = hz.radius;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 5.2 + hz.x * 0.02);
+    const energized = hz.isActive;
+
+    this.glows.draw(ctx, 'gold', 0, 0, r * 1.18, 0.22 + pulse * 0.08, true);
+
+    // 1. High-tech dark metallic circular pedestal base with golden trim
+    ctx.fillStyle = 'rgba(18, 12, 28, 0.62)';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#050811';
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+    ctx.strokeStyle = '#ffd54f';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Inner bevel track
+    ctx.strokeStyle = 'rgba(255, 213, 79, 0.32)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.86, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 2. Counter-rotating geometric rune rings inside altar
+    ctx.save();
+    ctx.rotate(-time * 0.85);
+    ctx.strokeStyle = 'rgba(255, 46, 122, 0.68)';
+    ctx.lineWidth = 1.8;
+    this.tracePolygon(ctx, 6, r * 0.72, 0);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.rotate(time * 1.1);
+    ctx.strokeStyle = 'rgba(255, 213, 79, 0.65)';
+    ctx.lineWidth = 1.6;
+    this.tracePolygon(ctx, 3, r * 0.56, 0);
+    ctx.stroke();
+    this.tracePolygon(ctx, 3, r * 0.56, Math.PI);
+    ctx.stroke();
+    ctx.restore();
+
+    // 3. Rising golden energy column shimmer in center when active
+    if (energized) {
+      const colH = Math.min(72, r * 0.95);
+      const colW = r * 0.38;
+      const colGrad = ctx.createLinearGradient(0, 4, 0, -colH);
+      colGrad.addColorStop(0, `rgba(255, 213, 79, ${0.26 + pulse * 0.14})`);
+      colGrad.addColorStop(0.55, `rgba(255, 171, 0, ${0.12 + pulse * 0.06})`);
+      colGrad.addColorStop(1, 'rgba(255, 213, 79, 0)');
+      ctx.fillStyle = colGrad;
+      ctx.fillRect(-colW * 0.5, -colH, colW, colH + 4);
+
+      // Rising horizontal energy rings inside column
+      for (let k = 0; k < 3; k++) {
+        const t = (time * 0.85 + k * 0.33) % 1;
+        const ry = -t * colH;
+        ctx.strokeStyle = `rgba(255, 245, 190, ${(1 - t) * 0.55})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(0, ry, colW * 0.5, colW * 0.18, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // 4. Four glowing armored perimeter pylons at diagonal corners
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2 + Math.PI / 4;
+      const px = Math.cos(ang) * r * 0.96;
+      const py = Math.sin(ang) * r * 0.96;
+
+      // Energy tether from pylon to altar center
+      ctx.strokeStyle = `rgba(255, 213, 79, ${0.22 + pulse * 0.18})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(px, py - 8);
+      ctx.lineTo(0, -10);
+      ctx.stroke();
+
+      // Pylon shadow & 2.5D body
+      ctx.fillStyle = 'rgba(2, 4, 12, 0.65)';
+      ctx.beginPath();
+      ctx.ellipse(px + 2, py + 3, 7, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#1e293b';
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(px - 4.5, py - 11, 9, 13);
+      ctx.strokeRect(px - 4.5, py - 11, 9, 13);
+
+      // Glowing golden crystal pylon tip
+      ctx.fillStyle = '#ffd54f';
+      ctx.beginPath();
+      ctx.moveTo(px, py - 17);
+      ctx.lineTo(px + 4, py - 10);
+      ctx.lineTo(px, py - 7);
+      ctx.lineTo(px - 4, py - 10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(px, py - 12, 1.3, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
@@ -1029,6 +1853,28 @@ export class NeonRenderer {
     const spriteKey = this.resolveEnemySpriteKey(e);
     const sprite = this.sprites.getEnemy(spriteKey);
 
+    // Safely read optional Boss phase & invulnerability fields (added by combat/boss system)
+    const bossExt = e as EnemyEntity & {
+      bossPhase?: number;
+      entranceShieldTimer?: number;
+      phaseInvulnTimer?: number;
+    };
+    const hpRatio = e.hp / Math.max(1, e.maxHp);
+    const bossPhase = e.isBoss
+      ? typeof bossExt.bossPhase === 'number'
+        ? bossExt.bossPhase
+        : hpRatio <= 0.35
+          ? 3
+          : hpRatio <= 0.68
+            ? 2
+            : 1
+      : 1;
+    const shieldTimer = Math.max(
+      bossExt.entranceShieldTimer ?? 0,
+      bossExt.phaseInvulnTimer ?? 0,
+    );
+    const hasBossInvulnShield = e.isBoss && shieldTimer > 0;
+
     // Determine horizontal facing direction (prefer velocity, fallback to player side)
     const dirX = Math.abs(e.vx) > 6 ? e.vx : player.x - e.x;
     const flipX = spriteKey !== 'boss' && spriteKey !== 'hive_core' && dirX < -1;
@@ -1042,16 +1888,34 @@ export class NeonRenderer {
     ctx.ellipse(0, e.radius * 0.78, e.radius * 0.92, e.radius * 0.42, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Crisp ground indicator ring for elites, bosses & golden runner
+    // 2. Boss Phase 2/3 Rage Aura & crisp ground indicator ring for elites, bosses & golden runner
+    if (e.isBoss && bossPhase >= 2) {
+      const ragePulse = 0.5 + 0.5 * Math.sin(time * (bossPhase >= 3 ? 12 : 7.5));
+      this.glows.draw(
+        ctx,
+        bossPhase >= 3 ? 'gold' : 'red',
+        0,
+        0,
+        e.radius * (bossPhase >= 3 ? 2.45 : 2.05) + ragePulse * 8,
+        bossPhase >= 3 ? 0.42 : 0.32,
+        true,
+      );
+      if (bossPhase >= 3) {
+        this.glows.draw(ctx, 'red', 0, 0, e.radius * 1.9, 0.28 + ragePulse * 0.12, true);
+      }
+    }
+
     if (e.isBoss || e.isElite || e.isObjectiveTarget) {
       const ringColor = e.isBoss
-        ? '#ff1744'
+        ? bossPhase >= 3
+          ? '#ffea00'
+          : '#ff1744'
         : e.objectiveType === 'hunt_golden'
           ? '#ffd54f'
           : '#ff2e7a';
       ctx.strokeStyle = ringColor;
       ctx.globalAlpha = 0.65 + Math.sin(time * 7 + e.id) * 0.2;
-      ctx.lineWidth = e.isBoss ? 3.2 : 2.2;
+      ctx.lineWidth = e.isBoss ? (bossPhase >= 2 ? 3.8 : 3.2) : 2.2;
       ctx.beginPath();
       ctx.ellipse(0, e.radius * 0.65, e.radius * 1.18, e.radius * 0.55, 0, 0, Math.PI * 2);
       ctx.stroke();
@@ -1073,19 +1937,23 @@ export class NeonRenderer {
 
     const isFlashing = e.hitFlash > 0;
     const isFrozen = e.freezeTimer > 0;
+    const scaleFactor = this.getEnemySpriteScale(e, spriteKey);
+
+    // Boss Phase 2/3 under-layer (molten gold-red overdrive wings / crimson halo)
+    if (e.isBoss && bossPhase >= 2) {
+      this.sprites.drawBossPhaseLayer(ctx, bossPhase, time, scaleFactor, isFlashing, 'under');
+    }
 
     if (sprite) {
       const animRate =
         spriteKey === 'swarmer' || spriteKey === 'golden_runner'
-          ? 9
+          ? 10
           : spriteKey === 'boss' || spriteKey === 'mini_boss'
-            ? 4.2
-            : 6.5;
-      const frameIdx: 0 | 1 = (Math.floor(time * animRate + e.id * 0.37) & 1) as 0 | 1;
+            ? 6.5
+            : 8;
+      const frameIdx = (Math.floor(time * animRate + e.id * 0.73) & 3) as AnimFrame;
       const img = isFlashing ? sprite.flashFrames[frameIdx] : sprite.frames[frameIdx];
 
-      // Scale smoothly if objective target or split child differs from base archetype radius
-      const scaleFactor = this.getEnemySpriteScale(e, spriteKey);
       const drawW = sprite.logicalWidth * scaleFactor;
       const drawH = sprite.logicalHeight * scaleFactor;
 
@@ -1110,9 +1978,19 @@ export class NeonRenderer {
       ctx.stroke();
     }
 
+    // Boss Phase 2/3 over-layer (glowing crimson/gold hull cracks + orbiting Phase 3 cannons)
+    if (e.isBoss && bossPhase >= 2) {
+      this.sprites.drawBossPhaseLayer(ctx, bossPhase, time, scaleFactor, isFlashing, 'over');
+    }
+
     ctx.restore();
 
-    // 5. Status overlays (Freeze crystal rim / Shock crackle)
+    // 5. Gleaming Hexagonal Entrance / Phase Invulnerability Shield Dome on Boss
+    if (hasBossInvulnShield) {
+      this.drawBossInvulnShieldDome(ctx, e.radius, time, bossPhase);
+    }
+
+    // 6. Status overlays (Freeze crystal rim / Shock crackle)
     if (isFrozen && !isFlashing) {
       ctx.strokeStyle = '#a5f3fc';
       ctx.fillStyle = 'rgba(118, 228, 255, 0.22)';
@@ -1133,7 +2011,7 @@ export class NeonRenderer {
 
     ctx.restore();
 
-    // 6. Crisp HP bar for elites, objective targets, or damaged heavy mobs
+    // 7. Crisp HP bar for elites, objective targets, or damaged heavy mobs
     const showHpBar =
       (e.isElite && !e.isBoss) ||
       e.isObjectiveTarget ||
@@ -1149,6 +2027,81 @@ export class NeonRenderer {
       ctx.fillStyle = e.objectiveType === 'hunt_golden' ? '#ffd54f' : '#ff2e7a';
       ctx.fillRect(bx, by, bw * Math.max(0, Math.min(1, e.hp / Math.max(1, e.maxHp))), bh);
     }
+  }
+
+  private drawBossInvulnShieldDome(
+    ctx: CanvasRenderingContext2D,
+    bossRadius: number,
+    time: number,
+    bossPhase: number,
+  ): void {
+    const domeR = bossRadius * 1.56;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 14);
+    const primary = bossPhase >= 3 ? '#ffea00' : '#00f0ff';
+    const secondary = bossPhase >= 3 ? 'rgba(255, 190, 40, ' : 'rgba(56, 224, 255, ';
+
+    ctx.save();
+
+    // Translucent gleaming dome fill
+    const domeGrad = ctx.createRadialGradient(-domeR * 0.25, -domeR * 0.25, domeR * 0.12, 0, 0, domeR);
+    domeGrad.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+    domeGrad.addColorStop(0.62, `${secondary}0.12)`);
+    domeGrad.addColorStop(0.92, `${secondary}${0.32 + pulse * 0.16})`);
+    domeGrad.addColorStop(1, `${secondary}0.55)`);
+    ctx.fillStyle = domeGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, domeR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotating hexagonal shield lattice
+    ctx.save();
+    ctx.rotate(time * 0.75);
+    ctx.strokeStyle = primary;
+    ctx.globalAlpha = 0.58 + pulse * 0.3;
+    ctx.lineWidth = 2.2;
+    this.tracePolygon(ctx, 6, domeR, 0);
+    ctx.stroke();
+
+    // Inner counter-angled hex facets
+    ctx.globalAlpha = 0.26 + pulse * 0.16;
+    ctx.lineWidth = 1.4;
+    this.tracePolygon(ctx, 6, domeR * 0.7, Math.PI / 6);
+    ctx.stroke();
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * domeR * 0.7, Math.sin(a) * domeR * 0.7);
+      ctx.lineTo(Math.cos(a) * domeR, Math.sin(a) * domeR);
+      ctx.stroke();
+    }
+
+    // 6 glowing emitter nodes on hex vertices
+    ctx.globalAlpha = 0.95;
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * domeR, Math.sin(a) * domeR, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Crisp outer rim + glossy top-left specular arc
+    ctx.strokeStyle = primary;
+    ctx.lineWidth = 2.4;
+    ctx.globalAlpha = 0.75 + pulse * 0.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, domeR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, domeR * 0.92, -Math.PI * 0.82, -Math.PI * 0.42);
+    ctx.stroke();
+
+    ctx.restore();
   }
 
   private resolveEnemySpriteKey(e: EnemyEntity): EnemySpriteKey {
@@ -1255,11 +2208,11 @@ export class NeonRenderer {
       ctx.stroke();
     }
 
-    // 4. Draw Chibi Cyber-Mecha Hero Sprite with facing flip + subtle stride tilt
+    // 4. Draw 2.5D Cyber-Mecha Hero Sprite with 4-frame animation, facing flip & subtle stride tilt
     const flash = player.hitFlash > 0;
     const isMoving = speed > 18;
-    const animRate = isMoving ? 9.5 : 3.5;
-    const frameIdx: 0 | 1 = (Math.floor(time * animRate) & 1) as 0 | 1;
+    const animRate = isMoving ? 10 : 4.5;
+    const frameIdx = (Math.floor(time * animRate) & 3) as AnimFrame;
     const leanTilt = isMoving ? Math.max(-0.14, Math.min(0.14, player.vx / 1400)) : 0;
 
     ctx.save();

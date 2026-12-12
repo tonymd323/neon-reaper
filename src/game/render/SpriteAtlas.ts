@@ -1,9 +1,13 @@
 /**
- * Pre-rendered 2x offscreen Canvas 2D sprite atlas for NEON REAPER.
+ * Supersampled high-detail 2.5D offscreen Canvas 2D sprite atlas for NEON REAPER.
  *
- * Replaces bare geometric primitives with expressive, dark-outlined Chibi
- * Cyber-Mecha Heroes & Cyber-Monsters (2 animation frames + pure-white
- * silhouette hit-flash variant per frame).
+ * - Regular heroes & enemies baked onto 128x128 supersampled offscreen canvases
+ * - Mini-boss baked onto 192x192 supersampled offscreen canvas
+ * - Boss (OMEGA NEXUS) baked onto 280x280 supersampled offscreen canvas
+ * - 4 smooth animation frames (walk / hover / bob / limb / wing / scarf cycle)
+ * - Pure-white silhouette hit-flash variant per frame
+ * - Crisp unbroken #050811 outer outline, multi-stop metallic/organic gradients,
+ *   top-left specular rim highlights, recessed panel seams & glowing optics.
  *
  * Safely degrades to a no-op in headless Node / Vitest environments.
  */
@@ -17,17 +21,20 @@ export type EnemySpriteKey =
   | 'golden_runner'
   | 'hive_core';
 
+export type AnimFrame = 0 | 1 | 2 | 3;
+
 export interface SpriteEntry {
-  frames: [HTMLCanvasElement, HTMLCanvasElement];
-  flashFrames: [HTMLCanvasElement, HTMLCanvasElement];
+  frames: [HTMLCanvasElement, HTMLCanvasElement, HTMLCanvasElement, HTMLCanvasElement];
+  flashFrames: [HTMLCanvasElement, HTMLCanvasElement, HTMLCanvasElement, HTMLCanvasElement];
   logicalWidth: number;
   logicalHeight: number;
+  pixelWidth: number;
+  pixelHeight: number;
 }
 
-const SPRITE_SCALE = 2;
 const OUTLINE_COLOR = '#050811';
 
-type DrawFn = (ctx: CanvasRenderingContext2D, frame: 0 | 1) => void;
+type DrawFn = (ctx: CanvasRenderingContext2D, frame: AnimFrame) => void;
 
 function roundRectPath(
   ctx: CanvasRenderingContext2D,
@@ -64,6 +71,48 @@ function drawPolygon(
   ctx.closePath();
 }
 
+function drawSpecularArc(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  alpha = 0.45,
+  width = 1.2,
+): void {
+  ctx.save();
+  ctx.strokeStyle = `rgba(215, 240, 255, ${alpha})`;
+  ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawRivet(ctx: CanvasRenderingContext2D, x: number, y: number, r = 0.9): void {
+  ctx.fillStyle = '#050811';
+  ctx.beginPath();
+  ctx.arc(x, y, r + 0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(210, 232, 255, 0.55)';
+  ctx.beginPath();
+  ctx.arc(x - 0.25, y - 0.25, r * 0.65, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** Returns smooth 4-frame cyclic trigonometry helpers */
+function cycle4(frame: AnimFrame): { s: number; c: number; s2: number; t: number } {
+  const angle = (frame / 4) * Math.PI * 2;
+  return {
+    s: Math.sin(angle), // 0, 1, 0, -1
+    c: Math.cos(angle), // 1, 0, -1, 0
+    s2: Math.sin(angle * 2), // double frequency bounce (0, 0, 0, 0) -> use cos(2a): 1, -1, 1, -1
+    t: Math.cos(angle * 2), // 1, -1, 1, -1 (two bobs per walk cycle!)
+  };
+}
+
 export class SpriteAtlas {
   private heroes = new Map<HeroSpriteKey, SpriteEntry>();
   private enemies = new Map<EnemySpriteKey, SpriteEntry>();
@@ -74,22 +123,22 @@ export class SpriteAtlas {
     this.initialized = true;
     if (typeof document === 'undefined') return;
 
-    // 3 Playable Chibi Cyber-Mecha Heroes
-    this.registerHero('nightblade', 56, 56, 3.0, drawNightblade);
-    this.registerHero('volt', 56, 56, 3.0, drawVolt);
-    this.registerHero('aegis', 60, 58, 3.2, drawAegis);
+    // 3 Playable 2.5D Cyber-Mecha Heroes (128x128 supersampled, 4 frames)
+    this.registerHero('nightblade', 60, 128, 2.4, drawNightblade);
+    this.registerHero('volt', 60, 128, 2.4, drawVolt);
+    this.registerHero('aegis', 64, 128, 2.6, drawAegis);
 
-    // Distinct Cyber-Monster Enemies
-    this.registerEnemy('swarmer', 40, 40, 2.6, drawSwarmer);
-    this.registerEnemy('charger', 48, 46, 2.8, drawCharger);
-    this.registerEnemy('assassin', 46, 46, 2.8, drawAssassin);
-    this.registerEnemy('shooter', 48, 46, 2.8, drawShooter);
-    this.registerEnemy('splitter', 50, 50, 2.8, drawSplitter);
-    this.registerEnemy('tank', 62, 60, 3.1, drawTankShielder);
-    this.registerEnemy('mini_boss', 84, 84, 3.4, drawMiniBoss);
-    this.registerEnemy('golden_runner', 56, 54, 3.0, drawGoldenRunner);
-    this.registerEnemy('hive_core', 64, 64, 3.2, drawHiveCore);
-    this.registerEnemy('boss', 124, 116, 3.6, drawBossOmegaNexus);
+    // Distinct 2.5D Cyber-Monster Enemies (128px regular, 192px mini-boss, 280px boss)
+    this.registerEnemy('swarmer', 44, 128, 2.0, drawSwarmer);
+    this.registerEnemy('charger', 52, 128, 2.2, drawCharger);
+    this.registerEnemy('assassin', 50, 128, 2.2, drawAssassin);
+    this.registerEnemy('shooter', 52, 128, 2.2, drawShooter);
+    this.registerEnemy('splitter', 54, 128, 2.2, drawSplitter);
+    this.registerEnemy('tank', 66, 128, 2.6, drawTankShielder);
+    this.registerEnemy('golden_runner', 60, 128, 2.4, drawGoldenRunner);
+    this.registerEnemy('hive_core', 68, 128, 2.6, drawHiveCore);
+    this.registerEnemy('mini_boss', 92, 192, 3.0, drawMiniBoss);
+    this.registerEnemy('boss', 136, 280, 3.4, drawBossOmegaNexus);
   }
 
   public getHero(id: HeroSpriteKey): SpriteEntry | null {
@@ -99,7 +148,6 @@ export class SpriteAtlas {
 
   public getEnemy(key: EnemySpriteKey | string): SpriteEntry | null {
     if (!this.initialized) this.init();
-    // Friendly aliases in case callers request rusher / shielder / turret
     const normalized: EnemySpriteKey =
       key === 'rusher'
         ? 'charger'
@@ -111,48 +159,63 @@ export class SpriteAtlas {
     return this.enemies.get(normalized) ?? this.enemies.get('swarmer') ?? null;
   }
 
+  /**
+   * Renders dynamic multi-layer Boss Phase 2 (crimson cracks/aura) and
+   * Phase 3 (molten gold-red overdrive wings + orbiting side cannons) directly
+   * in the Boss's local coordinate frame so NeonRenderer stays crisp and cohesive.
+   */
+  public drawBossPhaseLayer(
+    ctx: CanvasRenderingContext2D,
+    bossPhase: number,
+    time: number,
+    scale: number,
+    isFlashing: boolean,
+    layer: 'under' | 'over',
+  ): void {
+    drawBossPhaseOverlay(ctx, bossPhase, time, scale, isFlashing, layer);
+  }
+
   private registerHero(
     key: HeroSpriteKey,
-    logicalW: number,
-    logicalH: number,
-    outlinePx: number,
+    logicalSize: number,
+    pixelSize: number,
+    outlineLogicalPx: number,
     drawFn: DrawFn,
   ): void {
-    const entry = this.bakeEntry(logicalW, logicalH, outlinePx, drawFn);
+    const entry = this.bakeEntry(logicalSize, pixelSize, outlineLogicalPx, drawFn);
     if (entry) this.heroes.set(key, entry);
   }
 
   private registerEnemy(
     key: EnemySpriteKey,
-    logicalW: number,
-    logicalH: number,
-    outlinePx: number,
+    logicalSize: number,
+    pixelSize: number,
+    outlineLogicalPx: number,
     drawFn: DrawFn,
   ): void {
-    const entry = this.bakeEntry(logicalW, logicalH, outlinePx, drawFn);
+    const entry = this.bakeEntry(logicalSize, pixelSize, outlineLogicalPx, drawFn);
     if (entry) this.enemies.set(key, entry);
   }
 
-  /**
-   * Bakes both animation frames + pure-white silhouette hit-flash frames at 2x
-   * resolution, wrapping every sprite in a crisp unbroken #050811 outer border
-   * so entities stand out sharply against any neon grid or combat VFX.
-   */
   private bakeEntry(
-    logicalW: number,
-    logicalH: number,
-    outlinePx: number,
+    logicalSize: number,
+    pixelSize: number,
+    outlineLogicalPx: number,
     drawFn: DrawFn,
   ): SpriteEntry | null {
     try {
-      const f0 = this.bakeFrame(logicalW, logicalH, outlinePx, drawFn, 0);
-      const f1 = this.bakeFrame(logicalW, logicalH, outlinePx, drawFn, 1);
-      if (!f0 || !f1) return null;
+      const f0 = this.bakeFrame(logicalSize, pixelSize, outlineLogicalPx, drawFn, 0);
+      const f1 = this.bakeFrame(logicalSize, pixelSize, outlineLogicalPx, drawFn, 1);
+      const f2 = this.bakeFrame(logicalSize, pixelSize, outlineLogicalPx, drawFn, 2);
+      const f3 = this.bakeFrame(logicalSize, pixelSize, outlineLogicalPx, drawFn, 3);
+      if (!f0 || !f1 || !f2 || !f3) return null;
       return {
-        frames: [f0.normal, f1.normal],
-        flashFrames: [f0.flash, f1.flash],
-        logicalWidth: logicalW,
-        logicalHeight: logicalH,
+        frames: [f0.normal, f1.normal, f2.normal, f3.normal],
+        flashFrames: [f0.flash, f1.flash, f2.flash, f3.flash],
+        logicalWidth: logicalSize,
+        logicalHeight: logicalSize,
+        pixelWidth: pixelSize,
+        pixelHeight: pixelSize,
       };
     } catch {
       return null;
@@ -160,1502 +223,2338 @@ export class SpriteAtlas {
   }
 
   private bakeFrame(
-    logicalW: number,
-    logicalH: number,
-    outlinePx: number,
+    logicalSize: number,
+    pixelSize: number,
+    outlineLogicalPx: number,
     drawFn: DrawFn,
-    frame: 0 | 1,
+    frame: AnimFrame,
   ): { normal: HTMLCanvasElement; flash: HTMLCanvasElement } | null {
-    const pxW = Math.round(logicalW * SPRITE_SCALE);
-    const pxH = Math.round(logicalH * SPRITE_SCALE);
+    const scale = pixelSize / logicalSize;
 
-    // 1. Render crisp art layer at 2x
+    // 1. Render supersampled crisp 2.5D art layer
     const art = document.createElement('canvas');
-    art.width = pxW;
-    art.height = pxH;
+    art.width = pixelSize;
+    art.height = pixelSize;
     const artCtx = art.getContext('2d');
     if (!artCtx) return null;
 
     artCtx.save();
-    artCtx.scale(SPRITE_SCALE, SPRITE_SCALE);
-    artCtx.translate(logicalW * 0.5, logicalH * 0.5);
+    artCtx.scale(scale, scale);
+    artCtx.translate(logicalSize * 0.5, logicalSize * 0.5);
     artCtx.lineJoin = 'round';
     artCtx.lineCap = 'round';
     drawFn(artCtx, frame);
     artCtx.restore();
 
-    // 2. Create solid dark silhouette mask for outer outline
+    // 2. Create solid dark silhouette mask for unbroken outer border
     const darkMask = document.createElement('canvas');
-    darkMask.width = pxW;
-    darkMask.height = pxH;
+    darkMask.width = pixelSize;
+    darkMask.height = pixelSize;
     const darkCtx = darkMask.getContext('2d');
     if (!darkCtx) return null;
     darkCtx.drawImage(art, 0, 0);
     darkCtx.globalCompositeOperation = 'source-in';
     darkCtx.fillStyle = OUTLINE_COLOR;
-    darkCtx.fillRect(0, 0, pxW, pxH);
+    darkCtx.fillRect(0, 0, pixelSize, pixelSize);
 
-    // 3. Composite final normal sprite: dark outline halo + crisp art on top
+    // 3. Composite normal sprite: multi-angle dark outline + crisp shaded art
     const normal = document.createElement('canvas');
-    normal.width = pxW;
-    normal.height = pxH;
+    normal.width = pixelSize;
+    normal.height = pixelSize;
     const normCtx = normal.getContext('2d');
     if (!normCtx) return null;
 
-    const r = outlinePx * SPRITE_SCALE;
+    const r = outlineLogicalPx * scale;
     const steps = 16;
     for (let i = 0; i < steps; i++) {
       const ang = (i / steps) * Math.PI * 2;
       normCtx.drawImage(darkMask, Math.cos(ang) * r, Math.sin(ang) * r);
     }
-    // Inner seal pass to avoid gaps at sharp corners
-    const rInner = r * 0.55;
+    const rInner = r * 0.52;
     for (let i = 0; i < 8; i++) {
       const ang = (i / 8) * Math.PI * 2;
       normCtx.drawImage(darkMask, Math.cos(ang) * rInner, Math.sin(ang) * rInner);
     }
     normCtx.drawImage(art, 0, 0);
 
-    // 4. Create pure-white silhouette hit-flash variant (matches outlined shape)
+    // 4. Pure-white silhouette hit-flash variant matching outlined shape
     const flash = document.createElement('canvas');
-    flash.width = pxW;
-    flash.height = pxH;
+    flash.width = pixelSize;
+    flash.height = pixelSize;
     const flashCtx = flash.getContext('2d');
     if (!flashCtx) return null;
     flashCtx.drawImage(normal, 0, 0);
     flashCtx.globalCompositeOperation = 'source-in';
     flashCtx.fillStyle = '#ffffff';
-    flashCtx.fillRect(0, 0, pxW, pxH);
+    flashCtx.fillRect(0, 0, pixelSize, pixelSize);
 
     return { normal, flash };
   }
 }
 
 // ============================================================================
-// HERO SPRITES (Facing RIGHT by default; NeonRenderer flips horizontally when left)
+// HERO 1: NIGHTBLADE (60x60 logical -> 128x128 supersampled, 4 frames)
+// Layered tactical cyber-ninja armor, shoulder guards, glowing cyan V-visor,
+// dual fluttering cyan scarf tails (4-frame traveling wave), gleaming plasma
+// katana with hilt & tsuba guard, twin micro-thruster pack.
 // ============================================================================
+function drawNightblade(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c, t } = cycle4(frame);
+  const bob = t * 0.9;
+  const legStride = s * 3.2;
+  const scarf1Mid = s * 3.4;
+  const scarf1Tip = c * 3.8;
+  const scarf2Mid = -c * 2.8;
+  const scarf2Tip = -s * 3.2;
 
-/**
- * NIGHTBLADE: Sleek cyber-ninja mech
- * - Dark charcoal/navy armor, bright cyan glowing anime visor
- * - Dual energy scarf/cape ribbon fluttering in 2 frames
- * - Twin katana hilts angled behind back & compact jetpack thrusters
- */
-function drawNightblade(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const bob = frame === 0 ? -0.8 : 0.9;
-  const scarfWave = frame === 0 ? -3.2 : 2.8;
-  const legSwing = frame === 0 ? 2.8 : -2.6;
-
-  // Dual flowing neon energy scarf/cape ribbon behind character
+  // 1. Dual fluttering cyan cyber-scarf tails (4-frame smooth traveling wave!)
   ctx.save();
+  // Upper cyan scarf tail
+  const scarfGrad1 = ctx.createLinearGradient(-4, -2, -25, -4);
+  scarfGrad1.addColorStop(0, '#00f0ff');
+  scarfGrad1.addColorStop(0.65, '#06b6d4');
+  scarfGrad1.addColorStop(1, '#0e7490');
   ctx.beginPath();
-  ctx.moveTo(-4, -2 + bob);
-  ctx.quadraticCurveTo(-15, -7 + scarfWave, -23, -2 + scarfWave * 1.1);
-  ctx.lineTo(-19, 3 + scarfWave * 0.8);
-  ctx.quadraticCurveTo(-11, 0 + bob, -3, 3 + bob);
+  ctx.moveTo(-4, -2.5 + bob);
+  ctx.bezierCurveTo(
+    -11,
+    -6.5 + scarf1Mid,
+    -18,
+    -5.5 + scarf1Tip,
+    -25.5,
+    -1.5 + scarf1Tip,
+  );
+  ctx.lineTo(-21.5, 3.2 + scarf1Tip * 0.8);
+  ctx.bezierCurveTo(-15, 0.2 + scarf1Mid * 0.7, -9, 1.5 + bob, -3.5, 2.5 + bob);
   ctx.closePath();
-  ctx.fillStyle = '#ff2e7a';
+  ctx.fillStyle = scarfGrad1;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+  // Top glowing highlight thread on scarf
+  ctx.strokeStyle = 'rgba(205, 252, 255, 0.72)';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(-5, -1.6 + bob);
+  ctx.quadraticCurveTo(-15, -4.6 + scarf1Mid * 0.8, -23.5, -0.8 + scarf1Tip);
   ctx.stroke();
 
-  // Secondary lower cyan scarf ribbon
+  // Lower secondary cyan-magenta accent scarf tail
+  const scarfGrad2 = ctx.createLinearGradient(-4, 2, -23, 10);
+  scarfGrad2.addColorStop(0, '#38f9d7');
+  scarfGrad2.addColorStop(0.55, '#00d8f5');
+  scarfGrad2.addColorStop(1, '#ff2e7a');
   ctx.beginPath();
-  ctx.moveTo(-4, 1 + bob);
-  ctx.quadraticCurveTo(-13, 6 - scarfWave * 0.6, -21, 9 - scarfWave * 0.7);
-  ctx.lineTo(-17, 12 - scarfWave * 0.5);
-  ctx.quadraticCurveTo(-10, 8 + bob, -3, 5 + bob);
+  ctx.moveTo(-4, 1.5 + bob);
+  ctx.bezierCurveTo(
+    -10,
+    5.5 + scarf2Mid,
+    -16,
+    7.5 + scarf2Tip,
+    -23,
+    10 + scarf2Tip,
+  );
+  ctx.lineTo(-18.5, 13 + scarf2Tip * 0.85);
+  ctx.bezierCurveTo(-13, 10 + scarf2Mid * 0.7, -8, 6.5 + bob, -3.5, 5 + bob);
   ctx.closePath();
-  ctx.fillStyle = '#00f0ff';
+  ctx.fillStyle = scarfGrad2;
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.2;
   ctx.stroke();
   ctx.restore();
 
-  // Compact jetpack thruster pack + thruster flame
-  roundRectPath(ctx, -12, -3 + bob, 7, 11, 2.5);
-  ctx.fillStyle = '#1e2942';
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-  // Thruster glow nozzle
-  ctx.fillStyle = frame === 0 ? '#00f0ff' : '#76e4ff';
-  drawPolygon(ctx, [
-    [-11, 8 + bob],
-    [-7, 8 + bob],
-    [-9.5, 13.5 + (frame === 0 ? 2 : 0)],
-  ]);
-  ctx.fill();
-
-  // Twin katana hilts angled behind shoulders
+  // 2. Twin micro-thruster jetpack on back + 4-frame pulsing exhaust plumes
   ctx.save();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 3.6;
-  ctx.beginPath();
-  ctx.moveTo(-5, -8 + bob);
-  ctx.lineTo(-15, -18 + bob);
-  ctx.moveTo(-2, -9 + bob);
-  ctx.lineTo(-9, -20 + bob);
+  const packGrad = ctx.createLinearGradient(-14, -4 + bob, -6, 9 + bob);
+  packGrad.addColorStop(0, '#475569');
+  packGrad.addColorStop(0.5, '#1e293b');
+  packGrad.addColorStop(1, '#0f172a');
+  roundRectPath(ctx, -13.5, -3.5 + bob, 7.5, 11.5, 2.2);
+  ctx.fillStyle = packGrad;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.25;
   ctx.stroke();
-  ctx.strokeStyle = '#94a3b8';
+  // Thruster vents
+  ctx.fillStyle = '#050811';
+  ctx.fillRect(-12.5, 6.5 + bob, 2.4, 2);
+  ctx.fillRect(-9.2, 6.5 + bob, 2.4, 2);
+  drawSpecularArc(ctx, -12.2, -2 + bob, -7.8, -2 + bob, 0.45, 0.9);
+  // Twin animated micro-thruster flames
+  const flameLen = 4.5 + (frame % 2) * 2.2 + (frame === 1 ? 1.2 : 0);
+  for (const fx of [-11.3, -8.0]) {
+    drawPolygon(ctx, [
+      [fx - 1.3, 8.2 + bob],
+      [fx + 1.3, 8.2 + bob],
+      [fx - 0.5, 8.2 + flameLen + bob],
+    ]);
+    ctx.fillStyle = frame % 2 === 0 ? '#00f0ff' : '#a5f3fc';
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 3. Back katana scabbard hilt protruding behind shoulder
+  ctx.save();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 3.4;
+  ctx.beginPath();
+  ctx.moveTo(-4, -8 + bob);
+  ctx.lineTo(-14.5, -19 + bob);
+  ctx.stroke();
+  ctx.strokeStyle = '#64748b';
   ctx.lineWidth = 1.8;
   ctx.stroke();
-  // Glowing crimson tsuba guards
   ctx.fillStyle = '#ff2e7a';
-  ctx.fillRect(-13, -16 + bob, 4, 2.2);
-  ctx.fillRect(-8, -18 + bob, 4, 2.2);
+  ctx.fillRect(-13.5, -17 + bob, 4.2, 2.0);
   ctx.restore();
 
-  // Chibi cyber boots (stride cycle)
-  ctx.fillStyle = '#162038';
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.4;
-  roundRectPath(ctx, -6 - legSwing * 0.5, 11, 6, 7.5, 2.5);
-  ctx.fill();
-  ctx.stroke();
-  roundRectPath(ctx, 1 + legSwing * 0.5, 11, 6, 7.5, 2.5);
-  ctx.fill();
-  ctx.stroke();
-  // Cyan toe accents
-  ctx.fillStyle = '#00f0ff';
-  ctx.fillRect(-2.5 - legSwing * 0.5, 16, 2.5, 1.8);
-  ctx.fillRect(4.5 + legSwing * 0.5, 16, 2.5, 1.8);
+  // 4. Articulated cyber-ninja boots (4-frame stride cycle)
+  const drawBoot = (x: number, y: number, isFront: boolean) => {
+    const bg = ctx.createLinearGradient(x, y, x + 6, y + 8);
+    bg.addColorStop(0, isFront ? '#334155' : '#1e293b');
+    bg.addColorStop(1, '#0c1324');
+    roundRectPath(ctx, x, y, 6.4, 8, 2.2);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    // Shin knee plate + glowing cyan toe accent
+    ctx.fillStyle = isFront ? '#475569' : '#28354d';
+    ctx.fillRect(x + 1.2, y + 1.2, 4, 2.4);
+    ctx.fillStyle = '#00f0ff';
+    ctx.fillRect(x + 3.2, y + 5.6, 2.6, 1.5);
+  };
+  drawBoot(-6.2 - legStride * 0.55, 11.2 + Math.max(0, c * 1.1), false);
+  drawBoot(0.8 + legStride * 0.55, 11.2 + Math.max(0, -c * 1.1), true);
 
-  // Armored ninja torso
-  roundRectPath(ctx, -7, 0 + bob, 14, 12, 4);
-  const torsoGrad = ctx.createLinearGradient(0, 0, 0, 12);
-  torsoGrad.addColorStop(0, '#233152');
-  torsoGrad.addColorStop(1, '#10172b');
+  // 5. Layered tactical cyber-ninja torso
+  const torsoGrad = ctx.createLinearGradient(-8, -1 + bob, 8, 12 + bob);
+  torsoGrad.addColorStop(0, '#33476b');
+  torsoGrad.addColorStop(0.5, '#1b2742');
+  torsoGrad.addColorStop(1, '#0b1121');
+  roundRectPath(ctx, -7.5, -0.5 + bob, 15, 12.8, 3.8);
   ctx.fillStyle = torsoGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.35;
   ctx.stroke();
 
-  // Chest V-trim & cyan core diamond
-  ctx.strokeStyle = '#ff2e7a';
-  ctx.lineWidth = 1.6;
+  // Recessed armored sternum plates & crimson V-harness
+  ctx.strokeStyle = '#070b15';
+  ctx.lineWidth = 1.1;
   ctx.beginPath();
-  ctx.moveTo(-5, 2 + bob);
-  ctx.lineTo(1, 6.5 + bob);
-  ctx.lineTo(6, 2 + bob);
+  ctx.moveTo(-6, 5.5 + bob);
+  ctx.lineTo(6.5, 5.5 + bob);
   ctx.stroke();
+  ctx.strokeStyle = '#ff2e7a';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-5.5, 1.2 + bob);
+  ctx.lineTo(1.2, 6.2 + bob);
+  ctx.lineTo(6.5, 1.2 + bob);
+  ctx.stroke();
+  // Glowing cyan micro-core diamond
   ctx.fillStyle = '#00f0ff';
   drawPolygon(ctx, [
-    [1, 4.5 + bob],
-    [3.2, 6.8 + bob],
-    [1, 9 + bob],
-    [-1.2, 6.8 + bob],
+    [1.2, 3.8 + bob],
+    [3.4, 6.2 + bob],
+    [1.2, 8.6 + bob],
+    [-1.0, 6.2 + bob],
   ]);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(1.2, 6.0 + bob, 0.9, 0, Math.PI * 2);
   ctx.fill();
 
-  // Forward energy katana arm
-  ctx.save();
-  ctx.translate(6, 5 + bob);
-  ctx.rotate(frame === 0 ? -0.18 : 0.08);
-  roundRectPath(ctx, -2, -2.5, 7, 5, 2);
-  ctx.fillStyle = '#253456';
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.3;
-  ctx.stroke();
-  // Mini glowing katana blade tip
+  // Rear beveled shoulder guard
   drawPolygon(ctx, [
-    [4, -1.6],
-    [14, -4.2],
-    [12, 0.5],
-    [4, 1.2],
+    [-10, -1.5 + bob],
+    [-4.5, -3 + bob],
+    [-4.5, 4 + bob],
+    [-11, 2.8 + bob],
   ]);
-  ctx.fillStyle = '#00f0ff';
+  ctx.fillStyle = '#263654';
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // 6. Front armored shoulder guard + plasma katana arm with gleaming blade & hilt
+  ctx.save();
+  ctx.translate(6.2, 4.2 + bob);
+  ctx.rotate(-0.18 + s * 0.14);
+
+  // Armored forearm & shoulder pauldron
+  roundRectPath(ctx, -3.2, -3.4, 7.6, 5.4, 2);
+  const armGrad = ctx.createLinearGradient(-3, -3, 4, 2);
+  armGrad.addColorStop(0, '#475c82');
+  armGrad.addColorStop(1, '#1a253d');
+  ctx.fillStyle = armGrad;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  drawSpecularArc(ctx, -2, -2.3, 2.5, -2.3, 0.5, 0.85);
+
+  // Katana wrapped hilt & crimson tsuba guard
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(1.5, -0.8, 4.6, 2.2);
+  ctx.fillStyle = '#ff2e7a';
+  ctx.fillRect(5.2, -2.6, 1.8, 5.8);
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 0.8;
+  ctx.strokeRect(5.2, -2.6, 1.8, 5.8);
+
+  // Gleaming curved plasma katana blade
+  const bladeGrad = ctx.createLinearGradient(7, -2, 20, -6);
+  bladeGrad.addColorStop(0, '#00f0ff');
+  bladeGrad.addColorStop(0.55, '#a5f3fc');
+  bladeGrad.addColorStop(1, '#ffffff');
+  drawPolygon(ctx, [
+    [7, -1.6],
+    [19.5, -6.2],
+    [17.8, -1.6],
+    [7, 1.2],
+  ]);
+  ctx.fillStyle = bladeGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#0891b2';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+  // Razor white specular fuller edge
   ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(8, -1.2);
+  ctx.lineTo(18.6, -5.3);
+  ctx.stroke();
+  ctx.restore();
+
+  // 7. 2.5D Sculpted Cyber-Ninja Helmet with top-left specular rim & glowing cyan V-visor
+  const headGrad = ctx.createLinearGradient(-10, -17.5 + bob, 10, 1 + bob);
+  headGrad.addColorStop(0, '#4a628f');
+  headGrad.addColorStop(0.35, '#253559');
+  headGrad.addColorStop(0.75, '#141e36');
+  headGrad.addColorStop(1, '#090e1c');
+  roundRectPath(ctx, -10.5, -17 + bob, 21, 17.5, 7.2);
+  ctx.fillStyle = headGrad;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.45;
+  ctx.stroke();
+
+  // Swept cyber ear-fin crest
+  drawPolygon(ctx, [
+    [-7.5, -14.5 + bob],
+    [-14.5, -20.5 + bob],
+    [-4.5, -16.8 + bob],
+  ]);
+  ctx.fillStyle = '#ff2e7a';
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.15;
+  ctx.stroke();
+  drawSpecularArc(ctx, -12, -18.5 + bob, -6.5, -15.5 + bob, 0.45, 0.8);
+
+  // Recessed helmet crown panel seam & top-left specular rim highlight
+  ctx.strokeStyle = 'rgba(5, 8, 17, 0.6)';
+  ctx.lineWidth = 1.0;
+  ctx.beginPath();
+  ctx.moveTo(-4, -17 + bob);
+  ctx.lineTo(-4, -12 + bob);
+  ctx.stroke();
+  drawSpecularArc(ctx, -6.5, -15.2 + bob, 4.5, -15.2 + bob, 0.58, 1.35);
+
+  // Armored dark visor recess
+  roundRectPath(ctx, -2.2, -12.2 + bob, 12.6, 8.8, 3);
+  ctx.fillStyle = '#040710';
+  ctx.fill();
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  // Sharp glowing cyan V-visor
+  const visorGrad = ctx.createLinearGradient(-1, -10 + bob, 10, -5 + bob);
+  visorGrad.addColorStop(0, '#00c4ff');
+  visorGrad.addColorStop(0.6, '#00f0ff');
+  visorGrad.addColorStop(1, '#d0fbff');
+  drawPolygon(ctx, [
+    [-0.8, -10.4 + bob],
+    [4.4, -8.5 + bob],
+    [9.6, -10.8 + bob],
+    [8.8, -5.2 + bob],
+    [4.2, -4.4 + bob],
+    [0.2, -5.8 + bob],
+  ]);
+  ctx.fillStyle = visorGrad;
+  ctx.fill();
+
+  // Crisp twin eye specular gleams
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(5.2, -9.2 + bob, 3.2, 1.9);
+  ctx.fillRect(0.8, -8.6 + bob, 2.0, 1.4);
+}
+
+// ============================================================================
+// HERO 2: VOLT (60x60 logical -> 128x128 supersampled, 4 frames)
+// Tech-archmage exo-suit, layered cobalt plates, golden twin-lens visor,
+// orbiting/mounted copper-cyan Tesla coils with arcing sparks, chest arc-reactor,
+// and energy volt-staff / carbine.
+// ============================================================================
+function drawVolt(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c, t } = cycle4(frame);
+  const hover = s * 1.4;
+  const coilBob = c * 1.8;
+
+  // 1. Back hovering copper-cyan Tesla coil
+  drawTeslaCoil(ctx, -14.5, -6.5 + coilBob, frame, true);
+
+  // 2. Layered cobalt archmage thruster coat-tails
+  const coatGrad = ctx.createLinearGradient(0, 2 + hover, 0, 16 + hover);
+  coatGrad.addColorStop(0, '#3730a3');
+  coatGrad.addColorStop(0.55, '#1e1b4b');
+  coatGrad.addColorStop(1, '#0f0e2c');
+  drawPolygon(ctx, [
+    [-9.5, 2.5 + hover],
+    [9.5, 2.5 + hover],
+    [11.8, 14.5 + hover],
+    [5.2, 12.2 + hover],
+    [0, 16.2 + hover],
+    [-5.2, 12.2 + hover],
+    [-11.8, 14.5 + hover],
+  ]);
+  ctx.fillStyle = coatGrad;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.35;
+  ctx.stroke();
+  // Gold hem trim
+  ctx.strokeStyle = '#f59e0b';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(-9.8, 12.8 + hover);
+  ctx.lineTo(-5.2, 10.6 + hover);
+  ctx.lineTo(0, 14.2 + hover);
+  ctx.lineTo(5.2, 10.6 + hover);
+  ctx.lineTo(9.8, 12.8 + hover);
+  ctx.stroke();
+
+  // Pulsing twin ion hover-jets underneath
+  const rL = 2.4 + (t > 0 ? 0.8 : 0);
+  const rR = 2.4 + (t < 0 ? 0.8 : 0);
+  ctx.fillStyle = frame % 2 === 0 ? '#00f0ff' : '#ffe600';
+  ctx.beginPath();
+  ctx.arc(-4.8, 17 + hover, rL, 0, Math.PI * 2);
+  ctx.arc(4.8, 17 + hover, rR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(-4.8, 16.8 + hover, rL * 0.45, 0, Math.PI * 2);
+  ctx.arc(4.8, 16.8 + hover, rR * 0.45, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 3. Layered cobalt exo-torso with metallic bevels
+  const torsoGrad = ctx.createLinearGradient(-8, -1 + hover, 8, 12 + hover);
+  torsoGrad.addColorStop(0, '#4f46e5');
+  torsoGrad.addColorStop(0.5, '#2b2574');
+  torsoGrad.addColorStop(1, '#14113d');
+  roundRectPath(ctx, -8, -1 + hover, 16, 12.5, 4);
+  ctx.fillStyle = torsoGrad;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  drawSpecularArc(ctx, -5.5, 0.4 + hover, 4.5, 0.4 + hover, 0.42, 1.0);
+
+  // Chest arc-reactor housing + glowing cyan plasma core
+  ctx.fillStyle = '#090b1d';
+  ctx.beginPath();
+  ctx.arc(1.2, 5.2 + hover, 4.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#d97706';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  const coreGrad = ctx.createRadialGradient(1.2, 5.2 + hover, 0.5, 1.2, 5.2 + hover, 3.6);
+  coreGrad.addColorStop(0, '#ffffff');
+  coreGrad.addColorStop(0.45, '#00f0ff');
+  coreGrad.addColorStop(1, '#0284c7');
+  ctx.fillStyle = coreGrad;
+  ctx.beginPath();
+  ctx.arc(1.2, 5.2 + hover, 3.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 4. Forward Energy Carbine / Volt-Staff held ready
+  ctx.save();
+  ctx.translate(6.5, 5.5 + hover);
+  ctx.rotate(s * 0.08);
+  roundRectPath(ctx, -2, -2.4, 13, 4.6, 1.8);
+  const gunGrad = ctx.createLinearGradient(0, -2.4, 0, 2.2);
+  gunGrad.addColorStop(0, '#64748b');
+  gunGrad.addColorStop(1, '#1e293b');
+  ctx.fillStyle = gunGrad;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.15;
+  ctx.stroke();
+  // Copper coil bands on carbine
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(3.5, -2.2, 1.8, 4.4);
+  ctx.fillRect(6.8, -2.2, 1.8, 4.4);
+  // Glowing cyan volt emitter tip
+  ctx.fillStyle = frame % 2 === 0 ? '#00f0ff' : '#ffffff';
+  ctx.beginPath();
+  ctx.arc(12.2, 0, 2.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#0284c7';
   ctx.lineWidth = 0.8;
   ctx.stroke();
   ctx.restore();
 
-  // Chibi Cyber-Ninja Helmet (large expressive head)
-  const headGrad = ctx.createLinearGradient(-10, -17 + bob, 10, 1 + bob);
-  headGrad.addColorStop(0, '#334670');
-  headGrad.addColorStop(0.55, '#192440');
-  headGrad.addColorStop(1, '#0d1426');
-  roundRectPath(ctx, -10, -16 + bob, 20, 17, 7);
+  // 5. Armored Archmage Hood / Helmet
+  const headGrad = ctx.createLinearGradient(-11, -18.5 + hover, 11, 0 + hover);
+  headGrad.addColorStop(0, '#6366f1');
+  headGrad.addColorStop(0.45, '#312e81');
+  headGrad.addColorStop(0.85, '#1b184a');
+  headGrad.addColorStop(1, '#0e0c29');
+  roundRectPath(ctx, -11, -17.5 + hover, 22, 17.5, 8);
   ctx.fillStyle = headGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.45;
   ctx.stroke();
+  drawSpecularArc(ctx, -6.5, -15.6 + hover, 4.5, -15.6 + hover, 0.55, 1.3);
 
-  // Swept cyber ear-fins / crest
+  // Golden lightning crest antenna on crown
   drawPolygon(ctx, [
-    [-7, -14 + bob],
-    [-13, -19 + bob],
-    [-4, -16 + bob],
-  ]);
-  ctx.fillStyle = '#ff2e7a';
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-
-  // Helmet top highlight
-  ctx.strokeStyle = 'rgba(180, 225, 255, 0.45)';
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.moveTo(-5, -14 + bob);
-  ctx.lineTo(4, -14 + bob);
-  ctx.stroke();
-
-  // Dark visor housing
-  roundRectPath(ctx, -2, -11.5 + bob, 12, 8.5, 3);
-  ctx.fillStyle = '#060a14';
-  ctx.fill();
-
-  // Bright cyan glowing anime visor slit
-  drawPolygon(ctx, [
-    [-0.5, -9.8 + bob],
-    [9.2, -10.5 + bob],
-    [8.2, -4.6 + bob],
-    [0.5, -5.2 + bob],
-  ]);
-  ctx.fillStyle = '#00f0ff';
-  ctx.fill();
-
-  // Crisp white eye gleam
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(4.5, -9.2 + bob, 3.4, 2.2);
-  ctx.fillRect(1.2, -8.4 + bob, 1.8, 1.5);
-}
-
-/**
- * VOLT: Cyber tech-mage
- * - Deep indigo armor, bright electric-gold goggles/visor
- * - Twin hovering Tesla shoulder coils crackling with cyan arcs
- * - Glowing plasma chest core & hover jets
- */
-function drawVolt(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const hover = frame === 0 ? -1.4 : 1.2;
-  const coilBob = frame === 0 ? 1.5 : -1.5;
-
-  // Back hovering Tesla shoulder coil
-  drawTeslaCoil(ctx, -14, -7 + coilBob, frame, true);
-
-  // Hovering cyber-mage coat tails / thruster skirt
-  drawPolygon(ctx, [
-    [-9, 3 + hover],
-    [9, 3 + hover],
-    [11, 14 + hover],
-    [4, 12 + hover],
-    [0, 15.5 + hover],
-    [-4, 12 + hover],
-    [-11, 14 + hover],
-  ]);
-  const coatGrad = ctx.createLinearGradient(0, 2, 0, 15);
-  coatGrad.addColorStop(0, '#312e81');
-  coatGrad.addColorStop(1, '#1e1b4b');
-  ctx.fillStyle = coatGrad;
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  // Electric hover jets underneath
-  ctx.fillStyle = frame === 0 ? '#00f0ff' : '#ffe600';
-  ctx.beginPath();
-  ctx.arc(-4.5, 16.5 + hover, frame === 0 ? 2.8 : 2.1, 0, Math.PI * 2);
-  ctx.arc(4.5, 16.5 + hover, frame === 0 ? 2.1 : 2.8, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Indigo torso armor
-  roundRectPath(ctx, -7.5, -1 + hover, 15, 12, 4);
-  ctx.fillStyle = '#28256b';
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  // Glowing chest plasma core
-  ctx.fillStyle = '#00f0ff';
-  ctx.beginPath();
-  ctx.arc(1.5, 5 + hover, 3.6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(1.5, 5 + hover, 1.6, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Hooded Tech-Mage Chibi Head
-  const headGrad = ctx.createLinearGradient(-10, -18 + hover, 10, 0 + hover);
-  headGrad.addColorStop(0, '#4338ca');
-  headGrad.addColorStop(0.6, '#272364');
-  headGrad.addColorStop(1, '#151238');
-  roundRectPath(ctx, -10.5, -17 + hover, 21, 17, 8);
-  ctx.fillStyle = headGrad;
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-
-  // Lightning antenna horn on crown
-  drawPolygon(ctx, [
-    [-2, -16.5 + hover],
-    [2, -23 + hover],
-    [1, -18.5 + hover],
-    [4.5, -20.5 + hover],
-    [1.5, -15.5 + hover],
+    [-2.5, -17 + hover],
+    [2.5, -24 + hover],
+    [1.2, -19 + hover],
+    [5.2, -21 + hover],
+    [1.5, -15.8 + hover],
   ]);
   ctx.fillStyle = '#ffe600';
   ctx.fill();
-  ctx.strokeStyle = '#050811';
+  ctx.strokeStyle = OUTLINE_COLOR;
   ctx.lineWidth = 1.1;
   ctx.stroke();
 
-  // Dark face cavity under hood
-  roundRectPath(ctx, -2, -12 + hover, 12, 9.5, 3.5);
-  ctx.fillStyle = '#07091a';
+  // Recessed face cavity
+  roundRectPath(ctx, -2.2, -12.5 + hover, 12.6, 9.6, 3.6);
+  ctx.fillStyle = '#060816';
   ctx.fill();
 
-  // Bright electric-gold cyber goggles (2 expressive glowing lenses!)
-  ctx.fillStyle = '#ffe600';
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.2;
+  // Glowing golden twin-lens goggles/visor with brass rims
+  for (const gx of [1.4, 7.6]) {
+    const lensGrad = ctx.createRadialGradient(gx + 0.5, -8.2 + hover, 0.4, gx, -7.4 + hover, 3.4);
+    lensGrad.addColorStop(0, '#ffffff');
+    lensGrad.addColorStop(0.35, '#ffe600');
+    lensGrad.addColorStop(1, '#d97706');
+    ctx.fillStyle = lensGrad;
+    ctx.beginPath();
+    ctx.arc(gx, -7.4 + hover, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+  }
+
+  // 6. Front orbiting copper-cyan Tesla coil
+  drawTeslaCoil(ctx, 13.8, -3.5 - coilBob, frame, false);
+
+  // 7. 4-frame crackling electric arcs linking Tesla coils to suit
+  ctx.save();
+  ctx.strokeStyle = frame % 2 === 0 ? '#00f0ff' : '#ffe600';
+  ctx.lineWidth = 1.3;
   ctx.beginPath();
-  ctx.arc(1.5, -7.2 + hover, 3.2, 0, Math.PI * 2);
-  ctx.arc(7.6, -7.2 + hover, 3.2, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.moveTo(8.2, 3.2 + hover);
+  ctx.lineTo(10.8, 0.6 + s * 1.8);
+  ctx.lineTo(13.8, -2 - coilBob);
   ctx.stroke();
 
-  // White lens sparkles
-  ctx.fillStyle = '#ffffff';
+  // Crown-to-back-coil spark on alternating frames
+  ctx.strokeStyle = frame % 2 === 1 ? '#00f0ff' : '#a5f3fc';
+  ctx.lineWidth = 1.1;
   ctx.beginPath();
-  ctx.arc(2.3, -8.2 + hover, 1.2, 0, Math.PI * 2);
-  ctx.arc(8.4, -8.2 + hover, 1.2, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Front hovering Tesla shoulder coil
-  drawTeslaCoil(ctx, 13.5, -3 - coilBob, frame, false);
-
-  // Subtle electric arc linking front coil to hand
-  ctx.strokeStyle = frame === 0 ? '#00f0ff' : '#ffe600';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(8, 3 + hover);
-  ctx.lineTo(11, 1 + (frame === 0 ? -1 : 1));
-  ctx.lineTo(13.5, -1 - coilBob);
+  ctx.moveTo(-14.5, -10.5 + coilBob);
+  ctx.lineTo(-9.5, -15 + c * 1.8);
+  ctx.lineTo(-3, -17.5 + hover);
   ctx.stroke();
+  ctx.restore();
 }
 
 function drawTeslaCoil(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
-  frame: 0 | 1,
+  frame: AnimFrame,
   isBack: boolean,
 ): void {
   ctx.save();
   ctx.translate(x, y);
-  // Metal coil stem
-  roundRectPath(ctx, -3, -2, 6, 9, 2);
-  ctx.fillStyle = isBack ? '#334155' : '#475569';
+  // Metallic housing
+  roundRectPath(ctx, -3.2, -2, 6.4, 9.6, 2);
+  const g = ctx.createLinearGradient(-3, -2, 3, 7);
+  g.addColorStop(0, isBack ? '#475569' : '#64748b');
+  g.addColorStop(1, '#1e293b');
+  ctx.fillStyle = g;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.15;
   ctx.stroke();
 
-  // Copper/gold rings
-  ctx.strokeStyle = '#ffe600';
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(-2.5, 1.2);
-  ctx.lineTo(2.5, 1.2);
-  ctx.moveTo(-2.5, 4.2);
-  ctx.lineTo(2.5, 4.2);
-  ctx.stroke();
+  // Wound copper coil rings
+  ctx.strokeStyle = '#f59e0b';
+  ctx.lineWidth = 1.3;
+  for (const ry of [0.8, 3.2, 5.6]) {
+    ctx.beginPath();
+    ctx.moveTo(-2.8, ry);
+    ctx.lineTo(2.8, ry);
+    ctx.stroke();
+  }
 
-  // Glowing cyan Tesla orb on top
-  ctx.fillStyle = frame === 0 ? '#00f0ff' : '#b8ffff';
+  // Glowing cyan Tesla capacitor sphere
+  const orbGrad = ctx.createRadialGradient(-0.8, -5.2, 0.5, 0, -4.4, 3.5);
+  orbGrad.addColorStop(0, '#ffffff');
+  orbGrad.addColorStop(0.45, frame % 2 === 0 ? '#00f0ff' : '#76e4ff');
+  orbGrad.addColorStop(1, '#0284c7');
+  ctx.fillStyle = orbGrad;
   ctx.beginPath();
-  ctx.arc(0, -4, 3.2, 0, Math.PI * 2);
+  ctx.arc(0, -4.4, 3.4, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.05;
   ctx.stroke();
   ctx.restore();
 }
 
-/**
- * AEGIS: Heavy juggernaut mech
- * - Crimson & gunmetal broad shoulder pauldrons
- * - Glowing amber T-visor helm
- * - Twin shoulder missile pods & heavy booster pack
- */
-function drawAegis(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const stomp = frame === 0 ? -0.6 : 1.0;
-  const leg = frame === 0 ? 2.2 : -2.2;
+// ============================================================================
+// HERO 3: AEGIS (64x64 logical -> 128x128 supersampled, 4 frames)
+// Heavy dreadnought assault mech, beveled crimson-gunmetal pauldrons, armored
+// helm with glowing amber T-visor, dual shoulder missile pods, heavy chest
+// plating, twin jet boosters & heavy underslung plasma cannon gauntlet.
+// ============================================================================
+function drawAegis(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c, t } = cycle4(frame);
+  const stomp = t * 0.9;
+  const leg = s * 2.6;
 
-  // Heavy back booster pack + twin orange exhausts
-  roundRectPath(ctx, -16, -5 + stomp, 8, 15, 2.5);
-  ctx.fillStyle = '#334155';
+  // 1. Twin heavy back jet boosters + alternating amber exhaust flames
+  ctx.save();
+  const packGrad = ctx.createLinearGradient(-17, -6 + stomp, -8, 11 + stomp);
+  packGrad.addColorStop(0, '#64748b');
+  packGrad.addColorStop(0.5, '#334155');
+  packGrad.addColorStop(1, '#0f172a');
+  roundRectPath(ctx, -17.5, -5.5 + stomp, 9, 16, 2.5);
+  ctx.fillStyle = packGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.35;
   ctx.stroke();
-  ctx.fillStyle = frame === 0 ? '#ff8a1e' : '#ffe082';
-  drawPolygon(ctx, [
-    [-15, 10 + stomp],
-    [-10, 10 + stomp],
-    [-12.5, 16.5 + (frame === 0 ? 1.5 : 0)],
-  ]);
-  ctx.fill();
-
-  // Twin shoulder missile pods protruding above pauldrons
-  roundRectPath(ctx, -13, -18 + stomp, 8, 8, 2);
-  ctx.fillStyle = '#475569';
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-  // Red/amber missile tips
-  ctx.fillStyle = '#ff3d00';
+  // Vent divider line
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(-10.5, -14.5 + stomp, 1.5, 0, Math.PI * 2);
-  ctx.arc(-7.2, -14.5 + stomp, 1.5, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Heavy armored legs
-  ctx.fillStyle = '#1e293b';
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
-  roundRectPath(ctx, -9 - leg * 0.4, 10, 7.5, 9, 2.5);
-  ctx.fill();
+  ctx.moveTo(-13, -4 + stomp);
+  ctx.lineTo(-13, 10 + stomp);
   ctx.stroke();
-  roundRectPath(ctx, 2 + leg * 0.4, 10, 7.5, 9, 2.5);
-  ctx.fill();
-  ctx.stroke();
-  // Crimson knee guards
-  ctx.fillStyle = '#dc2626';
-  ctx.fillRect(-7.5 - leg * 0.4, 11.5, 4.5, 3);
-  ctx.fillRect(3.5 + leg * 0.4, 11.5, 4.5, 3);
 
-  // Bulky armored torso
-  roundRectPath(ctx, -10, -2 + stomp, 20, 14, 4);
-  const bodyGrad = ctx.createLinearGradient(0, -2, 0, 12);
-  bodyGrad.addColorStop(0, '#b91c1c');
-  bodyGrad.addColorStop(1, '#58121b');
+  // Twin jet thrust plumes
+  const jetA = 5.5 + (frame % 2) * 2.2;
+  const jetB = 5.5 + ((frame + 1) % 2) * 2.2;
+  for (const [jx, jLen] of [
+    [-15.2, jetA],
+    [-10.8, jetB],
+  ]) {
+    drawPolygon(ctx, [
+      [jx - 1.8, 10.2 + stomp],
+      [jx + 1.8, 10.2 + stomp],
+      [jx, 10.2 + jLen + stomp],
+    ]);
+    ctx.fillStyle = '#ff8a1e';
+    ctx.fill();
+    drawPolygon(ctx, [
+      [jx - 0.9, 10.2 + stomp],
+      [jx + 0.9, 10.2 + stomp],
+      [jx, 10.2 + jLen * 0.55 + stomp],
+    ]);
+    ctx.fillStyle = '#fffbeb';
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 2. Dual shoulder missile pods (rear & upper mounted)
+  for (const [mx, my] of [
+    [-14.5, -19.5 + stomp],
+    [5.5, -19 + stomp],
+  ]) {
+    const podGrad = ctx.createLinearGradient(mx, my, mx + 9, my + 8);
+    podGrad.addColorStop(0, '#64748b');
+    podGrad.addColorStop(1, '#1e293b');
+    roundRectPath(ctx, mx, my, 9.2, 8.2, 2);
+    ctx.fillStyle = podGrad;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    // Missile warhead tubes (2x2)
+    for (const [dx, dy] of [
+      [2.6, 2.5],
+      [6.4, 2.5],
+      [2.6, 5.7],
+      [6.4, 5.7],
+    ]) {
+      ctx.fillStyle = '#050811';
+      ctx.beginPath();
+      ctx.arc(mx + dx, my + dy, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ff3d00';
+      ctx.beginPath();
+      ctx.arc(mx + dx, my + dy, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 3. Heavy armored dreadnought legs (4-frame march)
+  const drawHeavyLeg = (x: number, y: number, isFront: boolean) => {
+    const lg = ctx.createLinearGradient(x, y, x + 8, y + 10);
+    lg.addColorStop(0, isFront ? '#475569' : '#334155');
+    lg.addColorStop(1, '#0f172a');
+    roundRectPath(ctx, x, y, 8.2, 9.8, 2.4);
+    ctx.fillStyle = lg;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.35;
+    ctx.stroke();
+    // Crimson armored knee guard
+    roundRectPath(ctx, x + 1.2, y + 1.4, 5.8, 3.6, 1.2);
+    ctx.fillStyle = isFront ? '#dc2626' : '#991b1b';
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+  };
+  drawHeavyLeg(-9.5 - leg * 0.45, 10.5 + Math.max(0, c * 0.9), false);
+  drawHeavyLeg(2 + leg * 0.45, 10.5 + Math.max(0, -c * 0.9), true);
+
+  // 4. Heavy layered crimson-gunmetal torso armor
+  const bodyGrad = ctx.createLinearGradient(-11, -3 + stomp, 11, 13 + stomp);
+  bodyGrad.addColorStop(0, '#ef4444');
+  bodyGrad.addColorStop(0.42, '#991b1b');
+  bodyGrad.addColorStop(1, '#3b0b12');
+  roundRectPath(ctx, -10.8, -2.5 + stomp, 21.6, 15, 4);
   ctx.fillStyle = bodyGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.45;
   ctx.stroke();
+  drawSpecularArc(ctx, -7, -1 + stomp, 6, -1 + stomp, 0.42, 1.1);
 
-  // Chest reactor furnace grill
-  roundRectPath(ctx, -3, 2 + stomp, 8, 6, 1.5);
-  ctx.fillStyle = '#0f172a';
+  // Recessed armored chest furnace core & grill bars
+  roundRectPath(ctx, -3.8, 1.6 + stomp, 9.6, 6.8, 1.8);
+  ctx.fillStyle = '#090d1a';
   ctx.fill();
-  ctx.fillStyle = '#ffab00';
-  ctx.fillRect(-1.5, 3.4 + stomp, 5, 3.2);
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+  const furnGrad = ctx.createLinearGradient(-2, 2 + stomp, 4, 7 + stomp);
+  furnGrad.addColorStop(0, '#fffbeb');
+  furnGrad.addColorStop(0.5, '#ffab00');
+  furnGrad.addColorStop(1, '#ea580c');
+  ctx.fillStyle = furnGrad;
+  ctx.fillRect(-2.4, 3 + stomp, 6.8, 4);
+  ctx.fillStyle = '#090d1a';
+  ctx.fillRect(0.4, 3 + stomp, 1.1, 4);
 
-  // Broad rear crimson/steel shoulder pauldron
-  roundRectPath(ctx, -15, -7 + stomp, 10, 11, 4);
-  ctx.fillStyle = '#991b1b';
+  // 5. Rear beveled crimson-gunmetal shoulder pauldron
+  const rearP = ctx.createLinearGradient(-16, -8 + stomp, -6, 4 + stomp);
+  rearP.addColorStop(0, '#b91c1c');
+  rearP.addColorStop(0.6, '#7f1d1d');
+  rearP.addColorStop(1, '#334155');
+  roundRectPath(ctx, -16.2, -7.8 + stomp, 10.6, 11.4, 3.6);
+  ctx.fillStyle = rearP;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.35;
   ctx.stroke();
   ctx.fillStyle = '#ffab00';
-  ctx.fillRect(-13.5, -4 + stomp, 5, 2);
+  ctx.fillRect(-14.2, -4.6 + stomp, 5.6, 2.0);
+  drawRivet(ctx, -14.2, 1.2 + stomp, 0.8);
 
-  // Heavy chibi helmet
-  const helmGrad = ctx.createLinearGradient(-8, -17 + stomp, 9, -2 + stomp);
-  helmGrad.addColorStop(0, '#64748b');
-  helmGrad.addColorStop(0.5, '#334155');
-  helmGrad.addColorStop(1, '#1e293b');
-  roundRectPath(ctx, -9, -16 + stomp, 18, 15, 5);
+  // 6. Armored Juggernaut Helm with glowing amber T-visor
+  const helmGrad = ctx.createLinearGradient(-9, -17.5 + stomp, 9, -1 + stomp);
+  helmGrad.addColorStop(0, '#94a3b8');
+  helmGrad.addColorStop(0.4, '#475569');
+  helmGrad.addColorStop(0.8, '#1e293b');
+  helmGrad.addColorStop(1, '#0f172a');
+  roundRectPath(ctx, -9.2, -16.8 + stomp, 18.4, 15.5, 4.8);
   ctx.fillStyle = helmGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.45;
   ctx.stroke();
+  drawSpecularArc(ctx, -6, -15.2 + stomp, 4.5, -15.2 + stomp, 0.55, 1.25);
 
-  // Crimson forehead crest
+  // Crimson forehead armor crest
   drawPolygon(ctx, [
-    [-4, -16 + stomp],
-    [5, -16 + stomp],
-    [3, -12 + stomp],
-    [-2, -12 + stomp],
+    [-4.5, -16.8 + stomp],
+    [5.5, -16.8 + stomp],
+    [3.5, -12.4 + stomp],
+    [-2.5, -12.4 + stomp],
   ]);
   ctx.fillStyle = '#ef4444';
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
 
   // Glowing amber T-visor
+  roundRectPath(ctx, -1.2, -12 + stomp, 10.6, 8.8, 2);
   ctx.fillStyle = '#050811';
-  roundRectPath(ctx, -1, -11.5 + stomp, 10, 8.5, 2);
   ctx.fill();
   ctx.fillStyle = '#ffab00';
-  // Horizontal brow bar
-  ctx.fillRect(0.2, -10.3 + stomp, 8.2, 2.8);
-  // Vertical T-stem
-  ctx.fillRect(3.4, -7.8 + stomp, 2.4, 4.2);
-  // Hot white highlight
+  ctx.fillRect(0, -10.8 + stomp, 8.6, 2.8);
+  ctx.fillRect(3.2, -8.2 + stomp, 2.5, 4.4);
   ctx.fillStyle = '#fffbeb';
-  ctx.fillRect(4.5, -10 + stomp, 3.2, 1.4);
+  ctx.fillRect(4.2, -10.4 + stomp, 3.6, 1.4);
 
-  // Front broad pauldron & heavy plasma cannon gauntlet
-  roundRectPath(ctx, 6, -5 + stomp, 10, 10, 3.5);
-  ctx.fillStyle = '#dc2626';
+  // 7. Front beveled crimson-gunmetal pauldron & heavy plasma cannon gauntlet
+  const frontP = ctx.createLinearGradient(5, -6 + stomp, 17, 5 + stomp);
+  frontP.addColorStop(0, '#ef4444');
+  frontP.addColorStop(0.55, '#b91c1c');
+  frontP.addColorStop(1, '#450a0a');
+  roundRectPath(ctx, 5.5, -6 + stomp, 11.2, 10.6, 3.5);
+  ctx.fillStyle = frontP;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.35;
   ctx.stroke();
+  drawSpecularArc(ctx, 7.2, -4.4 + stomp, 14.2, -4.4 + stomp, 0.45, 1.0);
+  drawRivet(ctx, 8, 2.2 + stomp, 0.85);
+  drawRivet(ctx, 14.2, 2.2 + stomp, 0.85);
 
-  // Underslung heavy cannon barrel
-  roundRectPath(ctx, 8, 3 + stomp, 12, 6, 2);
-  ctx.fillStyle = '#475569';
+  // Heavy underslung plasma rotary cannon
+  ctx.save();
+  ctx.translate(8, 3.5 + stomp);
+  ctx.rotate(s * 0.05);
+  const canGrad = ctx.createLinearGradient(0, -1, 0, 6);
+  canGrad.addColorStop(0, '#64748b');
+  canGrad.addColorStop(0.5, '#334155');
+  canGrad.addColorStop(1, '#0f172a');
+  roundRectPath(ctx, 0, -0.5, 13.5, 6.8, 2);
+  ctx.fillStyle = canGrad;
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.25;
   ctx.stroke();
-  ctx.fillStyle = '#ff8a1e';
-  ctx.fillRect(17, 4.2 + stomp, 2.6, 3.6);
+  // Barrel cooling vents
+  ctx.fillStyle = '#050811';
+  ctx.fillRect(3.2, 0.8, 5.5, 1.3);
+  ctx.fillRect(3.2, 3.6, 5.5, 1.3);
+  // Glowing hot orange muzzle
+  ctx.fillStyle = frame % 2 === 0 ? '#ff8a1e' : '#ffe082';
+  ctx.fillRect(10.8, 0.8, 2.6, 4.2);
+  ctx.restore();
 }
 
 // ============================================================================
-// ENEMY SPRITES (All facing RIGHT by default; NeonRenderer flips when moving left)
+// ENEMY 1: SWARMER (44x44 logical -> 128x128 supersampled, 4 frames)
+// Segmented 2.5D cyber-beetle with jointed legs, snapping pincers, glowing ribs
 // ============================================================================
+function drawSwarmer(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c } = cycle4(frame);
+  const legA = s * 2.8;
+  const legB = c * 2.8;
 
-/**
- * SWARMER: Scuttling 6-legged cyber-beetle/mite with segmented carapace, pincers, glowing eyes
- */
-function drawSwarmer(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const legA = frame === 0 ? 2.5 : -2.5;
-  const legB = -legA;
-
-  // 6 scuttling cyber legs
-  ctx.strokeStyle = '#ff2e7a';
-  ctx.lineWidth = 2.2;
-  const legs: Array<[number, number, number, number]> = [
-    [-6, -6, -12, -12 + legA],
-    [0, -7, -1, -14 + legB],
-    [6, -6, 10, -12 + legA],
-    [-6, 6, -12, 12 + legB],
-    [0, 7, -1, 14 + legA],
-    [6, 6, 10, 12 + legB],
+  // 6 articulated jointed cyber legs
+  const legSpecs: Array<[number, number, number, number, number, number]> = [
+    [-6, -5.5, -10.5, -10 + legA * 0.5, -14, -13.5 + legA],
+    [0, -6.5, -1, -12 + legB * 0.5, 0.5, -16 + legB],
+    [5.5, -5.5, 9.5, -10.5 - legA * 0.5, 12.5, -13.5 - legA],
+    [-6, 5.5, -10.5, 10 - legB * 0.5, -14, 13.5 - legB],
+    [0, 6.5, -1, 12 - legA * 0.5, 0.5, 16 - legA],
+    [5.5, 5.5, 9.5, 10.5 + legB * 0.5, 12.5, 13.5 + legB],
   ];
-  for (const [x1, y1, x2, y2] of legs) {
+  for (const [x0, y0, xm, ym, x1, y1] of legSpecs) {
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 3.2;
     ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(xm, ym);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ff2e7a';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Knee joint pin
+    ctx.fillStyle = '#ff9ec4';
+    ctx.beginPath();
+    ctx.arc(xm, ym, 1.0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Serrated snapping front cyber-mandibles
+  const pinch = s * 1.4;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 3.4;
+  ctx.beginPath();
+  ctx.moveTo(9, -3.5);
+  ctx.quadraticCurveTo(14.5, -7.2 + pinch, 17, -2 + pinch);
+  ctx.moveTo(9, 3.5);
+  ctx.quadraticCurveTo(14.5, 7.2 - pinch, 17, 2 - pinch);
+  ctx.stroke();
+  ctx.strokeStyle = '#ff9ec4';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Rear glowing venom abdomen pod
+  const abdGrad = ctx.createRadialGradient(-9, -1, 1, -9, 0, 6);
+  abdGrad.addColorStop(0, '#ff9ec4');
+  abdGrad.addColorStop(0.5, '#ff2e7a');
+  abdGrad.addColorStop(1, '#58112d');
+  ctx.fillStyle = abdGrad;
+  ctx.beginPath();
+  ctx.ellipse(-9.5, 0, 5.2, 4.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // Main segmented 2.5D carapace dome
+  const bodyGrad = ctx.createRadialGradient(1, -3.5, 1.5, -0.5, 0, 12.5);
+  bodyGrad.addColorStop(0, '#831843');
+  bodyGrad.addColorStop(0.45, '#430d2b');
+  bodyGrad.addColorStop(0.85, '#1d0719');
+  bodyGrad.addColorStop(1, '#0d0410');
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 11.2, 8.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Layered armored carapace segment grooves + glowing ribs
+  for (const rx of [-5.2, -1.2, 2.8]) {
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(rx, 0, 6.4, -0.88, 0.88);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ff2e7a';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(rx + 0.6, 0, 6.2, -0.8, 0.8);
     ctx.stroke();
   }
 
-  // Front cyber mandibles / pincers
-  ctx.strokeStyle = '#ff9ec4';
-  ctx.lineWidth = 2.4;
-  const pinch = frame === 0 ? 1.2 : -1.2;
+  // Top-left chitin specular sheen
+  ctx.strokeStyle = 'rgba(255, 195, 225, 0.42)';
+  ctx.lineWidth = 1.3;
   ctx.beginPath();
-  ctx.moveTo(9, -4);
-  ctx.quadraticCurveTo(14, -7 + pinch, 15.5, -2.5 + pinch);
-  ctx.moveTo(9, 4);
-  ctx.quadraticCurveTo(14, 7 - pinch, 15.5, 2.5 - pinch);
+  ctx.arc(-1, -1.5, 6.8, -2.5, -1.4);
   ctx.stroke();
 
-  // Segmented dark carapace abdomen & thorax
-  const bodyGrad = ctx.createRadialGradient(2, -2, 2, 0, 0, 12);
-  bodyGrad.addColorStop(0, '#5a1238');
-  bodyGrad.addColorStop(0.6, '#2a0b22');
-  bodyGrad.addColorStop(1, '#120616');
-  ctx.fillStyle = bodyGrad;
-  ctx.beginPath();
-  ctx.ellipse(-1, 0, 11, 8.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-
-  // Glowing neon carapace ribs
-  ctx.strokeStyle = '#ff2e7a';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.arc(-4.5, 0, 6.2, -0.9, 0.9);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(-0.5, 0, 6.5, -0.9, 0.9);
-  ctx.stroke();
-
-  // Twin bright glowing neon beetle eyes
-  ctx.fillStyle = '#ffea00';
-  ctx.beginPath();
-  ctx.arc(6.8, -3.2, 2.3, 0, Math.PI * 2);
-  ctx.arc(6.8, 3.2, 2.3, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(7.4, -3.6, 0.9, 0, Math.PI * 2);
-  ctx.arc(7.4, 2.8, 0.9, 0, Math.PI * 2);
-  ctx.fill();
+  // Twin luminous amber compound eyes
+  for (const ey of [-3.3, 3.3]) {
+    ctx.fillStyle = '#050811';
+    ctx.beginPath();
+    ctx.arc(7.2, ey, 2.9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffea00';
+    ctx.beginPath();
+    ctx.arc(7.4, ey, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(8.0, ey - 0.5, 0.85, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
-/**
- * CHARGER (Rusher): Sleek crouched cyber-hound/hunter with predatory visor eye & swept blade fins
- */
-function drawCharger(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const stride = frame === 0 ? 3.5 : -3.2;
-  const crouch = frame === 0 ? -1 : 1.2;
+// ============================================================================
+// ENEMY 2: CHARGER / RUSHER (52x52 logical -> 128x128 supersampled, 4 frames)
+// Sleek crouched cyber-hound/raptor with 4-frame gallop legs, dorsal blade fins
+// ============================================================================
+function drawCharger(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c, t } = cycle4(frame);
+  const stride = s * 4.2;
+  const crouch = t * 1.1;
 
-  // Back & front lunging mechanical legs
-  ctx.fillStyle = '#291512';
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.4;
+  // Articulated hydraulic hind & front legs (4-frame bounding gallop)
+  const drawLeg = (pts: Array<[number, number]>, isFront: boolean) => {
+    drawPolygon(ctx, pts);
+    ctx.fillStyle = isFront ? '#3b1d17' : '#24110f';
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+  };
+  drawLeg(
+    [
+      [-11, 3.5 + crouch],
+      [-18 - stride * 0.65, 12.5 + Math.max(0, c * 1.5)],
+      [-12 - stride * 0.65, 13.5],
+      [-6.5, 5.8 + crouch],
+    ],
+    false,
+  );
+  drawLeg(
+    [
+      [5, 3.5 + crouch],
+      [14 + stride * 0.65, 12.5 + Math.max(0, -c * 1.5)],
+      [8.5 + stride * 0.65, 13.5],
+      [1.5, 5.8 + crouch],
+    ],
+    true,
+  );
+  // Glowing orange claw tips
+  ctx.fillStyle = '#ffab00';
+  ctx.fillRect(10.5 + stride * 0.65, 12, 3.6, 1.8);
+
+  // Swept blazing-orange blade dorsal fins
+  const finGrad1 = ctx.createLinearGradient(-18, -15, -6, -3);
+  finGrad1.addColorStop(0, '#ffe082');
+  finGrad1.addColorStop(0.5, '#ff6d00');
+  finGrad1.addColorStop(1, '#9a3412');
   drawPolygon(ctx, [
-    [-11, 4 + crouch],
-    [-17 - stride * 0.5, 13],
-    [-11 - stride * 0.5, 13],
-    [-6, 6 + crouch],
+    [-6, -5.5 + crouch],
+    [-19.5, -15.5 + crouch],
+    [-12.5, -1.5 + crouch],
   ]);
+  ctx.fillStyle = finGrad1;
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.25;
   ctx.stroke();
 
   drawPolygon(ctx, [
-    [5, 4 + crouch],
-    [13 + stride * 0.5, 13],
-    [7 + stride * 0.5, 13],
-    [1, 6 + crouch],
-  ]);
-  ctx.fill();
-  ctx.stroke();
-
-  // Swept orange blade dorsal fins
-  drawPolygon(ctx, [
-    [-6, -6 + crouch],
-    [-18, -14 + crouch],
-    [-12, -2 + crouch],
-  ]);
-  ctx.fillStyle = '#ff6d00';
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.3;
-  ctx.stroke();
-
-  drawPolygon(ctx, [
-    [1, -7 + crouch],
-    [-9, -15 + crouch],
-    [-4, -4 + crouch],
+    [2, -6.5 + crouch],
+    [-9.5, -16.5 + crouch],
+    [-4, -3.5 + crouch],
   ]);
   ctx.fillStyle = '#ffab00';
   ctx.fill();
   ctx.stroke();
 
-  // Sleek crouched cyber-hound body
-  const grad = ctx.createLinearGradient(-12, -8, 14, 8);
-  grad.addColorStop(0, '#4a1b10');
-  grad.addColorStop(0.55, '#2b100b');
-  grad.addColorStop(1, '#16080a');
+  // Sleek layered cyber-hound armored hull
+  const hullGrad = ctx.createLinearGradient(-14, -8 + crouch, 16, 8 + crouch);
+  hullGrad.addColorStop(0, '#6b2514');
+  hullGrad.addColorStop(0.45, '#3b150e');
+  hullGrad.addColorStop(1, '#160709');
   drawPolygon(ctx, [
-    [-14, 1 + crouch],
-    [-7, -7 + crouch],
-    [8, -7 + crouch],
-    [17, -1 + crouch],
-    [12, 6 + crouch],
-    [-9, 6 + crouch],
+    [-15, 0.5 + crouch],
+    [-8, -7.8 + crouch],
+    [8.5, -7.8 + crouch],
+    [18.5, -1 + crouch],
+    [13, 6.2 + crouch],
+    [-10, 6.2 + crouch],
   ]);
-  ctx.fillStyle = grad;
+  ctx.fillStyle = hullGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.4;
   ctx.stroke();
+  drawSpecularArc(ctx, -6.5, -6.4 + crouch, 7, -6.4 + crouch, 0.45, 1.1);
 
-  // Orange armored energy stripe
-  ctx.strokeStyle = '#ff6d00';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(-10, 0 + crouch);
-  ctx.lineTo(4, -2 + crouch);
-  ctx.stroke();
+  // Glowing reactor vent slits along flank
+  for (let k = 0; k < 3; k++) {
+    ctx.fillStyle = k === frame % 3 ? '#fff3b0' : '#ff6d00';
+    ctx.fillRect(-10 + k * 4.5, -1.5 + crouch, 3, 2.2);
+  }
 
-  // Predatory glowing visor eye + sharp cyber fangs
+  // Predatory glowing visor eye
+  ctx.fillStyle = '#050811';
   drawPolygon(ctx, [
-    [6, -4.5 + crouch],
+    [5, -5.4 + crouch],
+    [15.8, -2.2 + crouch],
+    [9, 1.2 + crouch],
+  ]);
+  ctx.fill();
+  drawPolygon(ctx, [
+    [6.5, -4.4 + crouch],
     [14.5, -2 + crouch],
-    [9, 0.5 + crouch],
+    [9.2, 0.4 + crouch],
   ]);
   ctx.fillStyle = '#ffe082';
   ctx.fill();
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(10.5, -3.2 + crouch, 2.5, 1.4);
+  ctx.fillRect(10.5, -3 + crouch, 2.6, 1.3);
 
-  // Fangs under snout
-  ctx.fillStyle = '#ffab00';
+  // Metallic lower jaw & serrated cyber-fangs
+  ctx.fillStyle = '#ffd54f';
   drawPolygon(ctx, [
-    [10, 3 + crouch],
-    [13, 7 + crouch],
-    [14.5, 2.5 + crouch],
+    [9.5, 3.2 + crouch],
+    [12.5, 7.6 + crouch],
+    [14.2, 3 + crouch],
+  ]);
+  ctx.fill();
+  drawPolygon(ctx, [
+    [13.5, 2.8 + crouch],
+    [15.8, 6.4 + crouch],
+    [16.8, 2.4 + crouch],
   ]);
   ctx.fill();
 }
 
-/**
- * ASSASSIN: Agile cyber-mantis phantom hunter with glowing teal crescent visor & swept cryo blade arms
- */
-function drawAssassin(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const flutter = frame === 0 ? -2.2 : 2.2;
+// ============================================================================
+// ENEMY 3: ASSASSIN (50x50 logical -> 128x128 supersampled, 4 frames)
+// Agile cyber-mantis phantom hunter with beating cryo-wings & plasma scythes
+// ============================================================================
+function drawAssassin(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c } = cycle4(frame);
+  const wingBeat = s * 3.4;
+  const hover = c * 1.1;
 
-  // Translucent neon cryo-blade wings/fins
+  // Dual translucent photonic cryo-mantis wings (4-frame beat)
   drawPolygon(ctx, [
-    [-2, -4],
-    [-16, -15 + flutter * 0.5],
-    [-11, -1],
+    [-2, -4 + hover],
+    [-18, -16 + wingBeat + hover],
+    [-13, -1 + wingBeat * 0.4 + hover],
   ]);
-  ctx.fillStyle = '#0ea5a0';
+  const wGrad = ctx.createLinearGradient(-18, -16, -2, -1);
+  wGrad.addColorStop(0, '#5eead4');
+  wGrad.addColorStop(0.55, '#0d9488');
+  wGrad.addColorStop(1, '#115e59');
+  ctx.fillStyle = wGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.3;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.2;
   ctx.stroke();
 
-  // Agile lower mantis legs
-  ctx.strokeStyle = '#38f9d7';
-  ctx.lineWidth = 2;
+  // Secondary lower wing fin
+  drawPolygon(ctx, [
+    [-4, 1 + hover],
+    [-16, -4 - wingBeat * 0.5 + hover],
+    [-12, 6 + hover],
+  ]);
+  ctx.fillStyle = '#14b8a6';
+  ctx.fill();
+  ctx.stroke();
+
+  // Agile jointed mantis legs
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 3.2;
   ctx.beginPath();
-  ctx.moveTo(-4, 6);
-  ctx.lineTo(-10, 14 + flutter * 0.4);
-  ctx.moveTo(2, 6);
-  ctx.lineTo(-2, 14 - flutter * 0.4);
+  ctx.moveTo(-4, 5.5 + hover);
+  ctx.lineTo(-9, 10.5 + hover);
+  ctx.lineTo(-11.5, 15.5 + s * 1.6);
+  ctx.moveTo(2, 5.5 + hover);
+  ctx.lineTo(-1, 11 + hover);
+  ctx.lineTo(-3, 15.5 - s * 1.6);
   ctx.stroke();
-
-  // Sleek dark obsidian phantom torso & head
-  drawPolygon(ctx, [
-    [-10, 0],
-    [-3, -10],
-    [9, -7],
-    [13, 1],
-    [5, 8],
-    [-7, 6],
-  ]);
-  const grad = ctx.createLinearGradient(-8, -10, 12, 8);
-  grad.addColorStop(0, '#133a47');
-  grad.addColorStop(1, '#091924');
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
+  ctx.strokeStyle = '#38f9d7';
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  // Twin swept glowing cryo-mantis scythe blades
-  ctx.save();
-  ctx.translate(4, 2);
-  ctx.rotate(frame === 0 ? -0.15 : 0.18);
+  // Faceted dark-teal obsidian phantom chassis
   drawPolygon(ctx, [
-    [0, -2],
-    [13, -7],
-    [16, -2],
-    [7, 3],
+    [-11, 0 + hover],
+    [-3.5, -10.8 + hover],
+    [9.5, -7.8 + hover],
+    [13.5, 1 + hover],
+    [5.5, 8.2 + hover],
+    [-7.5, 6.2 + hover],
   ]);
-  ctx.fillStyle = '#38f9d7';
+  const bodyGrad = ctx.createLinearGradient(-10, -10 + hover, 12, 8 + hover);
+  bodyGrad.addColorStop(0, '#1e5c6b');
+  bodyGrad.addColorStop(0.5, '#0f3342');
+  bodyGrad.addColorStop(1, '#071722');
+  ctx.fillStyle = bodyGrad;
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  drawSpecularArc(ctx, -3, -9.2 + hover, 7.5, -7 + hover, 0.55, 1.1);
+
+  // Articulated plasma scythe forearm blade
+  ctx.save();
+  ctx.translate(4.5, 2.2 + hover);
+  ctx.rotate(-0.18 + s * 0.2);
+  const scytheGrad = ctx.createLinearGradient(0, -4, 17, -2);
+  scytheGrad.addColorStop(0, '#0d9488');
+  scytheGrad.addColorStop(0.5, '#38f9d7');
+  scytheGrad.addColorStop(1, '#ffffff');
+  drawPolygon(ctx, [
+    [-1, -2.4],
+    [14, -7.8],
+    [17.5, -2],
+    [7.5, 3.2],
+  ]);
+  ctx.fillStyle = scytheGrad;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 0.9;
+  ctx.lineWidth = 0.85;
+  ctx.beginPath();
+  ctx.moveTo(2, -2.5);
+  ctx.lineTo(15.5, -5.2);
   ctx.stroke();
   ctx.restore();
 
   // Sharp glowing mint crescent visor eye
   drawPolygon(ctx, [
-    [2, -6],
-    [11, -4.5],
-    [9.5, -1],
-    [3.5, -2.5],
+    [1.8, -6.4 + hover],
+    [11.6, -4.6 + hover],
+    [9.8, -0.8 + hover],
+    [3.4, -2.5 + hover],
   ]);
   ctx.fillStyle = '#38f9d7';
   ctx.fill();
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(6.5, -4.6, 2.8, 1.6);
+  ctx.fillRect(6.4, -4.8 + hover, 3.0, 1.6);
 }
 
-/**
- * SHOOTER (Turret): Mechanical hornet/eye-drone with twin side rotors, red targeting lens eye, underslung cannon
- */
-function drawShooter(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const hover = frame === 0 ? -1.4 : 1.4;
-  const rotorW = frame === 0 ? 8 : 3.5;
+// ============================================================================
+// ENEMY 4: SHOOTER / TURRET (52x52 logical -> 128x128 supersampled, 4 frames)
+// Mechanical hornet eye-drone with 4-frame spinning side rotors, red targeting
+// aperture eye, and detailed twin-rail underslung pulse cannon.
+// ============================================================================
+function drawShooter(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c } = cycle4(frame);
+  const hover = s * 1.4;
+  const rotorWidths = [10, 5.5, 2.2, 6.8];
+  const rotorW = rotorWidths[frame];
 
-  // Twin hovering side thruster pods + spinning rotor blur
+  // Twin side rotor-thruster pods
   for (const side of [-1, 1]) {
-    const ry = side * 12 + hover * 0.5;
-    // Strut
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 2.4;
+    const ry = side * 12.5 + hover * 0.5;
+    // Articulated strut
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 3.8;
     ctx.beginPath();
     ctx.moveTo(-2, side * 5 + hover);
     ctx.lineTo(-4, ry);
     ctx.stroke();
-
-    // Rotor pod
-    roundRectPath(ctx, -9, ry - 3, 10, 6, 2.5);
-    ctx.fillStyle = '#1e293b';
-    ctx.fill();
-    ctx.strokeStyle = '#050811';
-    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2.0;
     ctx.stroke();
 
-    // Spinning cyan rotor blade
-    ctx.fillStyle = '#00e5ff';
-    ctx.fillRect(-4 - rotorW * 0.5, ry - 4.8, rotorW, 2);
+    // Rotor housing pod
+    roundRectPath(ctx, -9.5, ry - 3.2, 11, 6.4, 2.4);
+    const podGrad = ctx.createLinearGradient(-9, ry - 3, -9, ry + 3);
+    podGrad.addColorStop(0, '#475569');
+    podGrad.addColorStop(1, '#1e293b');
+    ctx.fillStyle = podGrad;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    // Spinning cyan rotor blade blur
+    ctx.fillStyle = frame % 2 === 0 ? '#00e5ff' : '#a5f3fc';
+    ctx.fillRect(-4 - rotorW * 0.5, ry - 5.2, rotorW, 2.0);
   }
 
-  // Underslung pulse cannon barrel
-  roundRectPath(ctx, 2, 5 + hover, 14, 5.5, 2);
-  ctx.fillStyle = '#334155';
+  // Underslung twin-rail pulse cannon
+  roundRectPath(ctx, 1.5, 5.2 + hover, 15.5, 5.8, 2);
+  const barrelGrad = ctx.createLinearGradient(2, 5 + hover, 2, 11 + hover);
+  barrelGrad.addColorStop(0, '#64748b');
+  barrelGrad.addColorStop(1, '#1e293b');
+  ctx.fillStyle = barrelGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.3;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.25;
   ctx.stroke();
-  ctx.fillStyle = '#00e5ff';
-  ctx.fillRect(13.5, 6.2 + hover, 3, 3.2);
+  ctx.fillStyle = '#050811';
+  ctx.fillRect(5, 7.2 + hover, 7.5, 1.5);
+  // Glowing cyan plasma muzzle
+  ctx.fillStyle = c > 0 ? '#00e5ff' : '#e0f7ff';
+  ctx.fillRect(14.2, 6.4 + hover, 3.2, 3.4);
 
   // Armored spherical eye-drone chassis
-  const hullGrad = ctx.createRadialGradient(-2, -3 + hover, 2, 0, hover, 12);
-  hullGrad.addColorStop(0, '#1e4263');
-  hullGrad.addColorStop(0.65, '#10233a');
-  hullGrad.addColorStop(1, '#081221');
+  const hullGrad = ctx.createRadialGradient(-3.5, -4 + hover, 1.5, 0, hover, 12.5);
+  hullGrad.addColorStop(0, '#366894');
+  hullGrad.addColorStop(0.5, '#173454');
+  hullGrad.addColorStop(1, '#081324');
   ctx.fillStyle = hullGrad;
   ctx.beginPath();
-  ctx.arc(0, hover, 11, 0, Math.PI * 2);
+  ctx.arc(0, hover, 11.4, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.45;
   ctx.stroke();
 
-  // Cyan armor trim arc
-  ctx.strokeStyle = '#00e5ff';
-  ctx.lineWidth = 1.8;
+  // Recessed armor panel seam + cyan telemetry arc
+  ctx.strokeStyle = 'rgba(5, 8, 17, 0.75)';
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.arc(0, hover, 8.6, Math.PI * 0.65, Math.PI * 1.35);
+  ctx.arc(0, hover, 8.6, Math.PI * 0.55, Math.PI * 1.45);
+  ctx.stroke();
+  ctx.strokeStyle = '#00e5ff';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(0, hover, 8.8, Math.PI * 0.68, Math.PI * 1.32);
   ctx.stroke();
 
-  // Menacing red targeting lens eye
+  // Menacing multi-ring red targeting lens eye
   ctx.fillStyle = '#050811';
   ctx.beginPath();
-  ctx.arc(4.5, -0.5 + hover, 5.2, 0, Math.PI * 2);
+  ctx.arc(4.8, -0.5 + hover, 5.6, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#ff1744';
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 1.0;
+  ctx.stroke();
+
+  const eyeGrad = ctx.createRadialGradient(5.6, -1 + hover, 0.6, 5.2, -0.5 + hover, 4.2);
+  eyeGrad.addColorStop(0, '#fffbeb');
+  eyeGrad.addColorStop(0.35, '#ffea00');
+  eyeGrad.addColorStop(0.75, '#ff1744');
+  eyeGrad.addColorStop(1, '#880e4f');
+  ctx.fillStyle = eyeGrad;
   ctx.beginPath();
-  ctx.arc(5.2, -0.5 + hover, 3.6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffe082';
-  ctx.beginPath();
-  ctx.arc(6.0, -1.2 + hover, 1.5, 0, Math.PI * 2);
+  ctx.arc(5.2, -0.5 + hover, 3.9, 0, Math.PI * 2);
   ctx.fill();
 }
 
-/**
- * SPLITTER: Translucent pulsing bio-cyber plasma slime with cute/menacing twin glowing eyes/nuclei & wiggling tendrils
- */
-function drawSplitter(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const sx = frame === 0 ? 1.07 : 0.94;
-  const sy = frame === 0 ? 0.93 : 1.07;
+// ============================================================================
+// ENEMY 5: SPLITTER (54x54 logical -> 128x128 supersampled, 4 frames)
+// Multi-layered translucent bio-cyber plasma slime with inner circuit hexes,
+// splitting twin glowing nuclei eyes & 4-frame wiggling tendrils.
+// ============================================================================
+function drawSplitter(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c } = cycle4(frame);
+  const sx = 1 + s * 0.065;
+  const sy = 1 - s * 0.065;
 
   ctx.save();
   ctx.scale(sx, sy);
 
-  // Wiggling bottom bio-plasma tendrils
-  const w = frame === 0 ? 2.5 : -2.5;
+  // 4-frame wiggling bottom plasma tendrils
+  const w1 = s * 3.0;
+  const w2 = c * 2.8;
   ctx.fillStyle = '#7e22ce';
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.3;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.25;
   for (let i = -1; i <= 1; i++) {
+    const ww = i === 0 ? w2 : w1 * (i < 0 ? 1 : -1);
     ctx.beginPath();
-    ctx.moveTo(i * 6 - 3, 9);
-    ctx.quadraticCurveTo(i * 7 + w, 15, i * 6 + w * 0.6, 18);
-    ctx.quadraticCurveTo(i * 6 + 3, 14, i * 6 + 3, 9);
+    ctx.moveTo(i * 6.5 - 3, 9);
+    ctx.quadraticCurveTo(i * 7 + ww, 15.5, i * 6.5 + ww * 0.7, 19);
+    ctx.quadraticCurveTo(i * 6.5 + 3, 14.5, i * 6.5 + 3, 9);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
   }
 
-  // Main domed bio-cyber slime blob
-  const slimeGrad = ctx.createRadialGradient(-3, -5, 2, 0, 1, 16);
-  slimeGrad.addColorStop(0, '#c084fc');
-  slimeGrad.addColorStop(0.5, '#7e22ce');
-  slimeGrad.addColorStop(1, '#3b0764');
+  // Outer bio-cyber dome membrane
+  const slimeGrad = ctx.createRadialGradient(-4, -6, 2, 0, 1, 17);
+  slimeGrad.addColorStop(0, '#d8b4fe');
+  slimeGrad.addColorStop(0.4, '#9333ea');
+  slimeGrad.addColorStop(0.8, '#581c87');
+  slimeGrad.addColorStop(1, '#2e1065');
   ctx.beginPath();
-  ctx.moveTo(-14, 8);
-  ctx.quadraticCurveTo(-16, -9, -4, -14);
-  ctx.quadraticCurveTo(8, -16, 14, -4);
-  ctx.quadraticCurveTo(16, 9, 10, 12);
-  ctx.quadraticCurveTo(0, 14, -10, 12);
-  ctx.quadraticCurveTo(-14, 11, -14, 8);
+  ctx.moveTo(-14.5, 8);
+  ctx.quadraticCurveTo(-16.5, -9.5, -4.5, -14.8);
+  ctx.quadraticCurveTo(8.5, -16.8, 14.8, -4);
+  ctx.quadraticCurveTo(16.5, 9.5, 10.5, 12.5);
+  ctx.quadraticCurveTo(0, 14.5, -10.5, 12.5);
+  ctx.quadraticCurveTo(-14.5, 11.2, -14.5, 8);
   ctx.closePath();
   ctx.fillStyle = slimeGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.45;
   ctx.stroke();
 
-  // Inner floating cyber circuit bubbles
-  ctx.fillStyle = 'rgba(243, 209, 255, 0.35)';
+  // Inner suspended plasma bubbles & cyber-hex nodes
+  ctx.fillStyle = 'rgba(245, 208, 254, 0.36)';
   ctx.beginPath();
-  ctx.arc(-7, -5, 2.8, 0, Math.PI * 2);
-  ctx.arc(-4, 5, 2.0, 0, Math.PI * 2);
+  ctx.arc(-7.5, -4.5 + c * 0.8, 2.8, 0, Math.PI * 2);
+  ctx.arc(-4.2, 5.2 - c * 0.8, 2.0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Twin glowing nuclei / expressive menacing eyes
-  ctx.fillStyle = '#090414';
+  // Glossy curved specular gel highlight on upper-left dome
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
+  ctx.lineWidth = 2.0;
   ctx.beginPath();
-  ctx.ellipse(0.5, -1, 3.6, 4.2, 0, 0, Math.PI * 2);
-  ctx.ellipse(8.2, -1, 3.3, 4.0, 0, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.arc(-2.5, -3.5, 9.5, -2.5, -1.65);
+  ctx.stroke();
 
-  ctx.fillStyle = '#f0abfc';
-  ctx.beginPath();
-  ctx.arc(1.2, -1, 2.2, 0, Math.PI * 2);
-  ctx.arc(8.6, -1, 2.0, 0, Math.PI * 2);
-  ctx.fill();
+  // Twin glowing nuclei eyes
+  const sep = s * 0.6;
+  for (const [ex, er] of [
+    [0.5 - sep, 3.6],
+    [8.4 + sep, 3.3],
+  ]) {
+    ctx.fillStyle = '#090414';
+    ctx.beginPath();
+    ctx.ellipse(ex, -1, er, er * 1.18, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(1.8, -1.8, 1.0, 0, Math.PI * 2);
-  ctx.arc(9.2, -1.8, 0.9, 0, Math.PI * 2);
-  ctx.fill();
+    ctx.fillStyle = '#f0abfc';
+    ctx.beginPath();
+    ctx.arc(ex + 0.5, -1, er * 0.62, 0, Math.PI * 2);
+    ctx.fill();
 
-  // Cute/sinister zig-zag energy grin
-  ctx.strokeStyle = '#e879f9';
-  ctx.lineWidth = 1.6;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(ex + 1.1, -1.8, er * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Zig-zag energy grin
+  ctx.strokeStyle = '#f0abfc';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(0, 5.5);
-  ctx.lineTo(3, 7);
-  ctx.lineTo(5.5, 5.5);
-  ctx.lineTo(8.5, 7);
+  ctx.lineTo(3, 7.2);
+  ctx.lineTo(5.8, 5.5);
+  ctx.lineTo(8.8, 7.2);
   ctx.stroke();
 
   ctx.restore();
 }
 
-/**
- * TANK (Shielder): Armored riot-bot humanoid with helmet visor, curved front energy shield & power baton/arm
- */
-function drawTankShielder(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const march = frame === 0 ? -0.8 : 0.9;
-  const leg = frame === 0 ? 2.5 : -2.5;
+// ============================================================================
+// ENEMY 6: TANK / SHIELDER (66x66 logical -> 128x128 supersampled, 4 frames)
+// Armored riot-dreadnought bot with beveled crimson-steel plates, angry crimson
+// visor, marching hydraulic legs, and curved multi-layered front riot-shield.
+// ============================================================================
+function drawTankShielder(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c, t } = cycle4(frame);
+  const march = t * 0.9;
+  const leg = s * 2.8;
 
-  // Heavy armored boots
-  ctx.fillStyle = '#1f2937';
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
-  roundRectPath(ctx, -11 - leg * 0.4, 12, 8, 9.5, 2.5);
+  // Back power-cell battery pack
+  roundRectPath(ctx, -18.5, -6 + march, 7, 15, 2.2);
+  ctx.fillStyle = '#1e293b';
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.3;
   ctx.stroke();
-  roundRectPath(ctx, 1 + leg * 0.4, 12, 8, 9.5, 2.5);
-  ctx.fill();
-  ctx.stroke();
+  ctx.fillStyle = '#ff3d57';
+  ctx.fillRect(-16.8, -3 + march, 3.2, 8.5);
+
+  // Heavy marching hydraulic boots
+  for (const [bx, by, front] of [
+    [-11.5 - leg * 0.45, 12.2 + Math.max(0, c * 0.9), false] as const,
+    [1.2 + leg * 0.45, 12.2 + Math.max(0, -c * 0.9), true] as const,
+  ]) {
+    roundRectPath(ctx, bx, by, 8.5, 10, 2.5);
+    ctx.fillStyle = front ? '#334155' : '#1f2937';
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.35;
+    ctx.stroke();
+    ctx.fillStyle = '#991b1b';
+    ctx.fillRect(bx + 1.5, by + 1.5, 5.5, 3);
+  }
 
   // Broad armored riot torso
-  roundRectPath(ctx, -13, -5 + march, 22, 19, 5);
-  const bodyGrad = ctx.createLinearGradient(-12, -5, 8, 14);
-  bodyGrad.addColorStop(0, '#7f1d1d');
-  bodyGrad.addColorStop(0.6, '#3f1522');
-  bodyGrad.addColorStop(1, '#1b0d17');
+  const bodyGrad = ctx.createLinearGradient(-13, -5 + march, 10, 14 + march);
+  bodyGrad.addColorStop(0, '#991b1b');
+  bodyGrad.addColorStop(0.5, '#4c1422');
+  bodyGrad.addColorStop(1, '#1b0b15');
+  roundRectPath(ctx, -13.5, -5.5 + march, 23, 19.5, 5);
   ctx.fillStyle = bodyGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.45;
   ctx.stroke();
+  drawSpecularArc(ctx, -10, -4 + march, 5, -4 + march, 0.35, 1.0);
+  drawRivet(ctx, -10.5, 10.5 + march, 0.85);
+  drawRivet(ctx, 5.5, 10.5 + march, 0.85);
 
-  // Rear heavy shoulder plate & stun baton raised behind
-  roundRectPath(ctx, -16, -9 + march, 9, 10, 3);
+  // Heavy rear shoulder plate
+  roundRectPath(ctx, -16.8, -9.5 + march, 9.5, 10.8, 3);
   ctx.fillStyle = '#475569';
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.35;
   ctx.stroke();
 
-  // Helmeted riot head
-  roundRectPath(ctx, -10, -19 + march, 18, 15, 5);
-  ctx.fillStyle = '#334155';
+  // Armored riot helmet
+  const helmGrad = ctx.createLinearGradient(-10, -19.5 + march, 8, -4 + march);
+  helmGrad.addColorStop(0, '#64748b');
+  helmGrad.addColorStop(0.55, '#334155');
+  helmGrad.addColorStop(1, '#1e293b');
+  roundRectPath(ctx, -10.2, -19.5 + march, 18.6, 15.2, 5);
+  ctx.fillStyle = helmGrad;
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.4;
   ctx.stroke();
+  drawSpecularArc(ctx, -6.5, -18 + march, 4.5, -18 + march, 0.5, 1.15);
 
   // Crimson angry visor
-  roundRectPath(ctx, -2, -14 + march, 10, 5.5, 2);
+  roundRectPath(ctx, -2.2, -14.2 + march, 10.6, 5.8, 2);
   ctx.fillStyle = '#050811';
   ctx.fill();
   ctx.fillStyle = '#ff3d57';
-  ctx.fillRect(-0.5, -12.6 + march, 7.6, 2.8);
+  ctx.fillRect(-0.8, -12.8 + march, 8.0, 3.0);
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(4, -12.3 + march, 2.2, 1.4);
+  ctx.fillRect(4.2, -12.5 + march, 2.4, 1.4);
 
-  // Curved front energy riot-shield (distinctive silhouette!)
+  // Curved multi-layered holographic/armored front riot-shield!
   ctx.save();
-  ctx.translate(14, 1 + march);
-  // Shield metallic spine
+  ctx.translate(15.2, 1 + march);
   drawPolygon(ctx, [
-    [-2, -16],
-    [4, -13],
-    [6, 0],
-    [4, 13],
-    [-2, 16],
-    [-5, 11],
-    [-3, 0],
-    [-5, -11],
+    [-2.5, -17.5],
+    [4.5, -14],
+    [6.8, 0],
+    [4.5, 14],
+    [-2.5, 17.5],
+    [-5.8, 12],
+    [-3.6, 0],
+    [-5.8, -12],
   ]);
-  const shieldGrad = ctx.createLinearGradient(-4, -16, 6, 16);
+  const shieldGrad = ctx.createLinearGradient(-5, -17, 7, 17);
   shieldGrad.addColorStop(0, '#ff3d57');
-  shieldGrad.addColorStop(0.5, '#ff8fa3');
-  shieldGrad.addColorStop(1, '#be123c');
+  shieldGrad.addColorStop(0.45, '#ff8fa3');
+  shieldGrad.addColorStop(0.8, '#e11d48');
+  shieldGrad.addColorStop(1, '#881337');
   ctx.fillStyle = shieldGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  // Bright energy shield viewport bar
+  // Metallic vertical frame ribs + bright energy viewport slit
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-3.2, -11);
+  ctx.lineTo(3.5, -9);
+  ctx.moveTo(-3.2, 11);
+  ctx.lineTo(3.5, 9);
+  ctx.stroke();
+
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0.5, -7, 2.6, 14);
+  ctx.fillRect(0.6, -7.2, 2.8, 14.4);
   ctx.restore();
 }
 
-/**
- * MINI-BOSS: Towering horned siege-mech juggernaut with spiked pauldrons, chest furnace, angry visor, heavy gauntlets
- */
-function drawMiniBoss(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const stomp = frame === 0 ? -1.2 : 1.4;
-  const armPump = frame === 0 ? -2.2 : 2.2;
+// ============================================================================
+// ENEMY 7: GOLDEN RUNNER (60x60 logical -> 128x128 supersampled, 4 frames)
+// Mischievous hooded cyber-goblin carrying a bulging shaded golden loot sack
+// with tied rope, spilling gold coins & 4-frame twinkling coin glints!
+// ============================================================================
+function drawGoldenRunner(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c, t } = cycle4(frame);
+  const hop = t * 1.4;
+  const run = s * 4.5;
 
-  // Massive stomping legs
-  ctx.fillStyle = '#1e1b2e';
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.8;
-  roundRectPath(ctx, -18, 16 - stomp * 0.5, 13, 14, 3);
-  ctx.fill();
-  ctx.stroke();
-  roundRectPath(ctx, 5, 16 + stomp * 0.5, 13, 14, 3);
-  ctx.fill();
-  ctx.stroke();
-  // Gold shin plates
-  ctx.fillStyle = '#eab308';
-  ctx.fillRect(-15, 20 - stomp * 0.5, 7, 5);
-  ctx.fillRect(8, 20 + stomp * 0.5, 7, 5);
-
-  // Heavy siege chassis
-  const torsoGrad = ctx.createLinearGradient(0, -14, 0, 20);
-  torsoGrad.addColorStop(0, '#4c1d3d');
-  torsoGrad.addColorStop(0.55, '#271229');
-  torsoGrad.addColorStop(1, '#120818');
-  roundRectPath(ctx, -18, -10 + stomp, 36, 29, 7);
-  ctx.fillStyle = torsoGrad;
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  // Glowing chest plasma furnace
-  roundRectPath(ctx, -9, -1 + stomp, 18, 13, 4);
-  ctx.fillStyle = '#0a0714';
-  ctx.fill();
-  const furnaceGrad = ctx.createRadialGradient(0, 5 + stomp, 1, 0, 5 + stomp, 8);
-  furnaceGrad.addColorStop(0, '#ffffff');
-  furnaceGrad.addColorStop(0.45, '#ffea00');
-  furnaceGrad.addColorStop(1, '#ff3d00');
-  ctx.fillStyle = furnaceGrad;
-  ctx.beginPath();
-  ctx.arc(0, 5.5 + stomp, 6.2, 0, Math.PI * 2);
-  ctx.fill();
-  // Furnace grate bars
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(-6, 5.5 + stomp);
-  ctx.lineTo(6, 5.5 + stomp);
-  ctx.moveTo(0, -0.5 + stomp);
-  ctx.lineTo(0, 11.5 + stomp);
-  ctx.stroke();
-
-  // Spiked massive shoulder pauldrons (left & right)
-  for (const side of [-1, 1]) {
-    ctx.save();
-    ctx.translate(side * 22, -6 + stomp);
-    roundRectPath(ctx, -9, -9, 18, 17, 5);
-    ctx.fillStyle = '#ca8a04';
-    ctx.fill();
-    ctx.strokeStyle = '#050811';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-
-    // Pauldron spikes
-    drawPolygon(ctx, [
-      [side * 3, -9],
-      [side * 12, -17],
-      [side * 8, -3],
-    ]);
-    ctx.fillStyle = '#fde047';
-    ctx.fill();
-    ctx.stroke();
-
-    // Heavy siege gauntlet
-    roundRectPath(ctx, -7, 8 + side * armPump * 0.6, 15, 13, 4);
-    ctx.fillStyle = '#334155';
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#ff3d00';
-    ctx.fillRect(-4, 15 + side * armPump * 0.6, 9, 3.5);
-    ctx.restore();
-  }
-
-  // Horned siege helmet
-  roundRectPath(ctx, -12, -26 + stomp, 24, 17, 6);
-  ctx.fillStyle = '#2d1c38';
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.8;
-  ctx.stroke();
-
-  // Swept golden bull horns
-  for (const side of [-1, 1]) {
-    drawPolygon(ctx, [
-      [side * 9, -22 + stomp],
-      [side * 20, -33 + stomp],
-      [side * 13, -15 + stomp],
-    ]);
-    ctx.fillStyle = '#ffea00';
-    ctx.fill();
-    ctx.strokeStyle = '#050811';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  }
-
-  // Angry glowing red-gold visor eyes
-  roundRectPath(ctx, -8, -20 + stomp, 16, 6.5, 2);
-  ctx.fillStyle = '#050811';
-  ctx.fill();
-  drawPolygon(ctx, [
-    [-6.5, -18.5 + stomp],
-    [-1, -16 + stomp],
-    [-6, -15 + stomp],
-  ]);
-  drawPolygon(ctx, [
-    [6.5, -18.5 + stomp],
-    [1, -16 + stomp],
-    [6, -15 + stomp],
-  ]);
-  ctx.fillStyle = '#ff1744';
-  ctx.fill();
-  ctx.fillStyle = '#ffea00';
-  ctx.fillRect(-4, -17.4 + stomp, 2, 1.5);
-  ctx.fillRect(2, -17.4 + stomp, 2, 1.5);
-}
-
-/**
- * GOLDEN RUNNER: Mischievous hooded cyber-goblin carrying a bulging golden loot sack on its back!
- */
-function drawGoldenRunner(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const hop = frame === 0 ? -1.8 : 1.0;
-  const run = frame === 0 ? 4.2 : -4.0;
-
-  // Bulging golden loot sack strapped to back!
+  // 1. Bulging shaded golden loot sack strapped to back!
   ctx.save();
-  ctx.translate(-9, -3 + hop);
-  ctx.rotate(frame === 0 ? -0.14 : -0.04);
-  const sackGrad = ctx.createRadialGradient(-2, -3, 2, 0, 0, 14);
-  sackGrad.addColorStop(0, '#fff7cc');
-  sackGrad.addColorStop(0.45, '#ffd54f');
-  sackGrad.addColorStop(1, '#b45309');
+  ctx.translate(-9.5, -3 + hop);
+  ctx.rotate(-0.1 + s * 0.08);
+  const sackGrad = ctx.createRadialGradient(-3.5, -4, 1.8, 0, 0, 15);
+  sackGrad.addColorStop(0, '#fffbeb');
+  sackGrad.addColorStop(0.38, '#ffd54f');
+  sackGrad.addColorStop(0.78, '#d97706');
+  sackGrad.addColorStop(1, '#78350f');
   ctx.beginPath();
-  ctx.ellipse(0, 0, 12.5, 11, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 0, 13.2, 11.6, 0, 0, Math.PI * 2);
   ctx.fillStyle = sackGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.45;
   ctx.stroke();
-  // Sack knot & sparkling coin glint
+
+  // Sack seam & tied rope knot
   ctx.strokeStyle = '#78350f';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.0;
   ctx.beginPath();
-  ctx.moveTo(6, -6);
-  ctx.lineTo(10, -2);
+  ctx.moveTo(6.2, -6.5);
+  ctx.lineTo(10.8, -2);
   ctx.stroke();
+  // Spilling gold coins peeking out near knot
+  for (const [cx, cy] of [
+    [9.8, -6.5],
+    [12.2, -4.5],
+  ]) {
+    ctx.fillStyle = '#ffea00';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+  }
+  // 4-frame animated 4-point twinkling coin glint star!
+  const starScale = frame % 2 === 0 ? 1.0 : 0.65;
+  const glintX = frame < 2 ? -4.2 : -1.5;
+  const glintY = frame < 2 ? -2.2 : 2.0;
+  ctx.save();
+  ctx.translate(glintX, glintY);
+  ctx.scale(starScale, starScale);
   ctx.fillStyle = '#ffffff';
   drawPolygon(ctx, [
-    [-4, -6],
-    [-2.5, -3],
-    [0.5, -1.5],
-    [-2.5, 0],
-    [-4, 3],
-    [-5.5, 0],
-    [-8.5, -1.5],
-    [-5.5, -3],
+    [0, -4.8],
+    [1.4, -1.4],
+    [4.8, 0],
+    [1.4, 1.4],
+    [0, 4.8],
+    [-1.4, 1.4],
+    [-4.8, 0],
+    [-1.4, -1.4],
   ]);
   ctx.fill();
   ctx.restore();
+  ctx.restore();
 
-  // Scampering goblin feet
-  ctx.fillStyle = '#3f2e18';
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.4;
-  roundRectPath(ctx, -4 - run * 0.6, 11, 6.5, 6.5, 2.5);
-  ctx.fill();
-  ctx.stroke();
-  roundRectPath(ctx, 4 + run * 0.6, 11, 6.5, 6.5, 2.5);
-  ctx.fill();
-  ctx.stroke();
+  // 2. Scampering sprint boots
+  for (const [fx, fy] of [
+    [-4.5 - run * 0.62, 11.2 + Math.max(0, c * 1.4)],
+    [4.2 + run * 0.62, 11.2 + Math.max(0, -c * 1.4)],
+  ]) {
+    roundRectPath(ctx, fx, fy, 6.8, 6.8, 2.4);
+    ctx.fillStyle = '#452b14';
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(fx + 3.4, fy + 4.4, 2.6, 1.5);
+  }
 
-  // Hooded cyber-goblin cloak torso
+  // 3. Indigo-gold cyber-goblin cloak torso
+  const cloakGrad = ctx.createLinearGradient(-5, -2 + hop, 10, 12 + hop);
+  cloakGrad.addColorStop(0, '#4338ca');
+  cloakGrad.addColorStop(1, '#1e1b4b');
   drawPolygon(ctx, [
-    [-5, -2 + hop],
-    [9, -2 + hop],
-    [11, 12 + hop],
-    [-6, 12 + hop],
+    [-5.5, -2 + hop],
+    [9.5, -2 + hop],
+    [11.5, 12.5 + hop],
+    [-6.5, 12.5 + hop],
   ]);
-  ctx.fillStyle = '#312e81';
+  ctx.fillStyle = cloakGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.35;
   ctx.stroke();
+  // Gold belt buckle
+  ctx.fillStyle = '#ffd54f';
+  ctx.fillRect(-4.5, 6.5 + hop, 14, 2.2);
 
-  // Pointed cyber-goblin hood & mischievous face
+  // 4. Pointed cyber-goblin hood
+  const hoodGrad = ctx.createLinearGradient(-4, -15 + hop, 15, 2 + hop);
+  hoodGrad.addColorStop(0, '#6366f1');
+  hoodGrad.addColorStop(0.55, '#3730a3');
+  hoodGrad.addColorStop(1, '#1e1b4b');
   drawPolygon(ctx, [
-    [-4, -14 + hop],
-    [12, -13 + hop],
-    [15, -3 + hop],
-    [10, 2 + hop],
-    [-3, 1 + hop],
+    [-4.5, -14.8 + hop],
+    [12.5, -13.5 + hop],
+    [15.8, -3 + hop],
+    [10.2, 2.2 + hop],
+    [-3.2, 1.2 + hop],
   ]);
-  ctx.fillStyle = '#4338ca';
+  ctx.fillStyle = hoodGrad;
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.35;
   ctx.stroke();
 
-  // Pointed goblin ears poking through hood
+  // Pointed golden goblin ear poking through hood
   drawPolygon(ctx, [
     [0, -9 + hop],
-    [-7, -14 + hop],
-    [1, -5 + hop],
+    [-7.8, -14.8 + hop],
+    [1.2, -5 + hop],
   ]);
   ctx.fillStyle = '#facc15';
   ctx.fill();
   ctx.stroke();
 
-  // Dark hood shadow & bright mischievous gold eyes
-  roundRectPath(ctx, 3, -10.5 + hop, 10, 9.5, 3);
+  // Dark hood face shadow + mischievous golden eyes & cheeky grin
+  roundRectPath(ctx, 3, -10.8 + hop, 10.4, 9.8, 3);
   ctx.fillStyle = '#060714';
   ctx.fill();
 
   ctx.fillStyle = '#ffea00';
   drawPolygon(ctx, [
-    [4.5, -8.2 + hop],
-    [8.2, -6.5 + hop],
+    [4.5, -8.4 + hop],
+    [8.4, -6.5 + hop],
     [5.2, -5.2 + hop],
   ]);
   drawPolygon(ctx, [
-    [12.2, -8.2 + hop],
-    [9.2, -6.5 + hop],
+    [12.4, -8.4 + hop],
+    [9.4, -6.5 + hop],
     [11.8, -5.2 + hop],
   ]);
   ctx.fill();
 
-  // Cheeky glowing grin
   ctx.strokeStyle = '#ffd54f';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.arc(8.5, -4 + hop, 2.6, 0.15, Math.PI - 0.15);
+  ctx.arc(8.6, -4 + hop, 2.8, 0.15, Math.PI - 0.15);
   ctx.stroke();
 }
 
-/**
- * HIVE CORE: Cyber Nest Objective Target
- */
-function drawHiveCore(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const pulse = frame === 0 ? 1.0 : 1.06;
+// ============================================================================
+// ENEMY 8: HIVE CORE (68x68 logical -> 128x128 supersampled, 4 frames)
+// Jagged armored crystal spire with dark metallic base plates, beveled ribs,
+// pulsing glowing magenta crystal shards, and watchful central hive eye.
+// ============================================================================
+function drawHiveCore(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c } = cycle4(frame);
+  const pulse = 1 + s * 0.045;
+
   ctx.save();
   ctx.scale(pulse, pulse);
 
-  // Outer hexagonal dark armor shell
-  const pts: Array<[number, number]> = [];
+  // Outer jagged armored spire crystal petals (6 directions)
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2 - Math.PI / 6;
-    pts.push([Math.cos(a) * 23, Math.sin(a) * 23]);
+    ctx.save();
+    ctx.rotate(a);
+    const spireGrad = ctx.createLinearGradient(12, -5, 29, 5);
+    spireGrad.addColorStop(0, '#ff2e7a');
+    spireGrad.addColorStop(0.55, '#be185d');
+    spireGrad.addColorStop(1, '#4c0519');
+    drawPolygon(ctx, [
+      [14, -5.5],
+      [28.5 + (i % 2 === 0 ? c * 1.2 : -c * 1.2), 0],
+      [14, 5.5],
+    ]);
+    ctx.fillStyle = spireGrad;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.35;
+    ctx.stroke();
+    // Specular facet edge
+    ctx.strokeStyle = 'rgba(255, 210, 235, 0.6)';
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(15, -3.5);
+    ctx.lineTo(26.5, 0);
+    ctx.stroke();
+    ctx.restore();
   }
-  drawPolygon(ctx, pts);
-  ctx.fillStyle = '#240b2c';
-  ctx.fill();
-  ctx.strokeStyle = '#050811';
-  ctx.lineWidth = 2;
-  ctx.stroke();
 
-  // Inner pulsing magenta hive crystal
-  const inner: Array<[number, number]> = [];
+  // Heavy dark hexagonal metallic fortress base
+  const outerPts: Array<[number, number]> = [];
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
-    inner.push([Math.cos(a) * 13, Math.sin(a) * 13]);
+    outerPts.push([Math.cos(a) * 21.5, Math.sin(a) * 21.5]);
   }
-  drawPolygon(ctx, inner);
-  ctx.fillStyle = '#ff2e7a';
+  drawPolygon(ctx, outerPts);
+  const baseGrad = ctx.createRadialGradient(-5, -5, 3, 0, 0, 22);
+  baseGrad.addColorStop(0, '#4c1d45');
+  baseGrad.addColorStop(0.6, '#240b2c');
+  baseGrad.addColorStop(1, '#100419');
+  ctx.fillStyle = baseGrad;
   ctx.fill();
-  ctx.strokeStyle = '#ff9ec4';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.8;
   ctx.stroke();
 
-  // Central hive eye
+  // Inner faceted glowing magenta crystal core
+  const innerPts: Array<[number, number]> = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+    innerPts.push([Math.cos(a) * 13.5, Math.sin(a) * 13.5]);
+  }
+  drawPolygon(ctx, innerPts);
+  const crysGrad = ctx.createRadialGradient(-3, -3, 1, 0, 0, 14);
+  crysGrad.addColorStop(0, '#ffd1e8');
+  crysGrad.addColorStop(0.45, '#ff2e7a');
+  crysGrad.addColorStop(1, '#831843');
+  ctx.fillStyle = crysGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#ff9ec4';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+
+  // Watchful central hive eye
+  ctx.fillStyle = '#050811';
+  ctx.beginPath();
+  ctx.arc(0, 0, 6.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffea00';
+  ctx.beginPath();
+  ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#050811';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 1.3, 3.2, 0, 0, Math.PI * 2);
+  ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+  ctx.arc(1.6, -1.4, 1.1, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
 
-/**
- * BOSS (OMEGA NEXUS): Epic multi-layered Mecha-Leviathan / Cyber-Dragon core
- * - Armored mechanical wing plates (flaring across 2 frames)
- * - Articulated side cannon pods
- * - Glowing central crimson/magenta visor eye
- * - Crown horns & dark obsidian armor shading
- */
-function drawBossOmegaNexus(ctx: CanvasRenderingContext2D, frame: 0 | 1): void {
-  const wingFlare = frame === 0 ? 0 : 4.5;
-  const hover = frame === 0 ? -1.5 : 1.5;
+// ============================================================================
+// ENEMY 9: MINI-BOSS (92x92 logical -> 192x192 supersampled, 4 frames)
+// Towering horned siege-mech juggernaut with spiked gold pauldrons, grated
+// chest plasma furnace, swept bull horns, crimson-gold V-eyes & siege gauntlets
+// ============================================================================
+function drawMiniBoss(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c, t } = cycle4(frame);
+  const stomp = t * 1.3;
+  const armPump = s * 2.8;
 
-  // Armored mechanical dragon wing plates (left & right)
+  // Massive stomping hydraulic legs
+  for (const side of [-1, 1]) {
+    const ly = 16.5 + side * c * 1.4;
+    const lx = side < 0 ? -19 : 5.5;
+    const legGrad = ctx.createLinearGradient(lx, ly, lx + 13.5, ly + 15);
+    legGrad.addColorStop(0, '#3b3355');
+    legGrad.addColorStop(1, '#141122');
+    roundRectPath(ctx, lx, ly, 13.5, 15, 3.2);
+    ctx.fillStyle = legGrad;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Burnished gold armored shin plate
+    const shinGrad = ctx.createLinearGradient(lx + 2, ly + 3, lx + 11, ly + 10);
+    shinGrad.addColorStop(0, '#fde047');
+    shinGrad.addColorStop(0.55, '#ca8a04');
+    shinGrad.addColorStop(1, '#713f12');
+    roundRectPath(ctx, lx + 2.5, ly + 3.5, 8.5, 6.2, 1.5);
+    ctx.fillStyle = shinGrad;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+  }
+
+  // Heavy siege chassis torso
+  const torsoGrad = ctx.createLinearGradient(-19, -12 + stomp, 19, 20 + stomp);
+  torsoGrad.addColorStop(0, '#6b2154');
+  torsoGrad.addColorStop(0.45, '#351435');
+  torsoGrad.addColorStop(1, '#14081a');
+  roundRectPath(ctx, -19.5, -11 + stomp, 39, 30.5, 7);
+  ctx.fillStyle = torsoGrad;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  drawSpecularArc(ctx, -14, -9 + stomp, 12, -9 + stomp, 0.42, 1.4);
+
+  // Recessed glowing chest plasma furnace behind iron grate
+  roundRectPath(ctx, -10, -1.5 + stomp, 20, 14, 4);
+  ctx.fillStyle = '#070510';
+  ctx.fill();
+  ctx.strokeStyle = '#ca8a04';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+
+  const furnGrad = ctx.createRadialGradient(0, 5.5 + stomp, 1, 0, 5.5 + stomp, 8.5);
+  furnGrad.addColorStop(0, '#ffffff');
+  furnGrad.addColorStop(0.4, '#ffea00');
+  furnGrad.addColorStop(0.8, '#ff3d00');
+  furnGrad.addColorStop(1, '#7f1d1d');
+  ctx.fillStyle = furnGrad;
+  ctx.beginPath();
+  ctx.arc(0, 5.5 + stomp, 6.8 + (frame % 2) * 0.4, 0, Math.PI * 2);
+  ctx.fill();
+  // Furnace iron cross-grate
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-7, 5.5 + stomp);
+  ctx.lineTo(7, 5.5 + stomp);
+  ctx.moveTo(0, -1.2 + stomp);
+  ctx.lineTo(0, 12.2 + stomp);
+  ctx.stroke();
+
+  // Spiked massive burnished-gold shoulder pauldrons & piston gauntlets
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(side * 24, -6.5 + stomp);
+    const pGrad = ctx.createLinearGradient(-9, -9, 9, 9);
+    pGrad.addColorStop(0, '#fde047');
+    pGrad.addColorStop(0.45, '#ca8a04');
+    pGrad.addColorStop(1, '#713f12');
+    roundRectPath(ctx, -9.5, -9.5, 19, 17.5, 5);
+    ctx.fillStyle = pGrad;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.65;
+    ctx.stroke();
+    drawSpecularArc(ctx, -6, -7.5, 5, -7.5, 0.55, 1.2);
+    drawRivet(ctx, -5.5, 4.5, 1.0);
+    drawRivet(ctx, 5.5, 4.5, 1.0);
+
+    // Pauldron battle spike
+    drawPolygon(ctx, [
+      [side * 2.5, -9.5],
+      [side * 13.5, -18.5],
+      [side * 8.5, -3],
+    ]);
+    ctx.fillStyle = '#fef08a';
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Heavy hydraulic siege gauntlet
+    const gy = 8 + side * armPump * 0.7;
+    const gGrad = ctx.createLinearGradient(-7, gy, 8, gy + 14);
+    gGrad.addColorStop(0, '#475569');
+    gGrad.addColorStop(1, '#1e293b');
+    roundRectPath(ctx, -7.5, gy, 15.5, 13.5, 4);
+    ctx.fillStyle = gGrad;
+    ctx.fill();
+    ctx.stroke();
+    // Glowing molten knuckle bar
+    ctx.fillStyle = '#ff3d00';
+    ctx.fillRect(-4.5, gy + 7.5, 9.5, 3.6);
+    ctx.fillStyle = '#ffea00';
+    ctx.fillRect(-2.5, gy + 8.3, 5.5, 1.8);
+    ctx.restore();
+  }
+
+  // Horned siege helmet
+  const helmGrad = ctx.createLinearGradient(-13, -27 + stomp, 13, -9 + stomp);
+  helmGrad.addColorStop(0, '#4c2c63');
+  helmGrad.addColorStop(0.55, '#261436');
+  helmGrad.addColorStop(1, '#12081c');
+  roundRectPath(ctx, -13, -27.5 + stomp, 26, 18, 6);
+  ctx.fillStyle = helmGrad;
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.7;
+  ctx.stroke();
+  drawSpecularArc(ctx, -8, -25.5 + stomp, 8, -25.5 + stomp, 0.45, 1.2);
+
+  // Twin swept golden bull horns
+  for (const side of [-1, 1]) {
+    const hGrad = ctx.createLinearGradient(
+      side * 9,
+      -20 + stomp,
+      side * 22,
+      -36 + stomp,
+    );
+    hGrad.addColorStop(0, '#b45309');
+    hGrad.addColorStop(0.5, '#facc15');
+    hGrad.addColorStop(1, '#fffbeb');
+    drawPolygon(ctx, [
+      [side * 9.5, -23 + stomp],
+      [side * 22.5, -35.5 + stomp],
+      [side * 14, -15 + stomp],
+    ]);
+    ctx.fillStyle = hGrad;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.45;
+    ctx.stroke();
+  }
+
+  // Angry glowing crimson-gold V-visor eyes
+  roundRectPath(ctx, -8.8, -21 + stomp, 17.6, 7.2, 2.2);
+  ctx.fillStyle = '#050811';
+  ctx.fill();
+  drawPolygon(ctx, [
+    [-7.2, -19.5 + stomp],
+    [-1.2, -16.5 + stomp],
+    [-6.6, -15.4 + stomp],
+  ]);
+  ctx.fillStyle = '#ff1744';
+  ctx.fill();
+  drawPolygon(ctx, [
+    [7.2, -19.5 + stomp],
+    [1.2, -16.5 + stomp],
+    [6.6, -15.4 + stomp],
+  ]);
+  ctx.fill();
+  ctx.fillStyle = '#ffea00';
+  ctx.fillRect(-4.5, -18 + stomp, 2.2, 1.6);
+  ctx.fillRect(2.3, -18 + stomp, 2.2, 1.6);
+}
+
+// ============================================================================
+// ENEMY 10: BOSS — OMEGA NEXUS (136x136 logical -> 280x280 supersampled, 4 frames)
+// Epic multi-layered Cyber Leviathan Dreadnought:
+// - Articulated metallic winged hull (4-frame flare)
+// - Recessed panel seams, rivets, top-left specular bevels
+// - Golden crown horns & crimson crest spire
+// - Glowing multi-ring central eye reactor + vertical slit pupil
+// - Articulated side cannon pods & lower armored mandibles
+// ============================================================================
+function drawBossOmegaNexus(ctx: CanvasRenderingContext2D, frame: AnimFrame): void {
+  const { s, c } = cycle4(frame);
+  const wingFlare = s * 4.2;
+  const hover = c * 1.6;
+
+  // 1. Multi-layered articulated metallic Leviathan wings (left & right)
   for (const side of [-1, 1]) {
     ctx.save();
     ctx.scale(side, 1);
 
-    // Upper wing blade
+    // Upper primary armored wing blade
     drawPolygon(ctx, [
-      [16, -8 + hover],
-      [48, -32 - wingFlare + hover],
-      [54, -12 - wingFlare * 0.6 + hover],
-      [26, 4 + hover],
+      [16, -9 + hover],
+      [53, -36 - wingFlare + hover],
+      [60, -14 - wingFlare * 0.65 + hover],
+      [44, -2 - wingFlare * 0.3 + hover],
+      [25, 4 + hover],
     ]);
-    const wingGrad = ctx.createLinearGradient(16, -30, 52, 4);
-    wingGrad.addColorStop(0, '#58112d');
-    wingGrad.addColorStop(0.6, '#260b21');
-    wingGrad.addColorStop(1, '#120616');
-    ctx.fillStyle = wingGrad;
+    const upperWingGrad = ctx.createLinearGradient(16, -36, 58, 4);
+    upperWingGrad.addColorStop(0, '#7a1940');
+    upperWingGrad.addColorStop(0.45, '#3b0e2a');
+    upperWingGrad.addColorStop(0.85, '#19081b');
+    upperWingGrad.addColorStop(1, '#0b0512');
+    ctx.fillStyle = upperWingGrad;
     ctx.fill();
-    ctx.strokeStyle = '#050811';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 2.0;
     ctx.stroke();
 
-    // Wing neon energy edge
-    ctx.strokeStyle = '#ff2e7a';
-    ctx.lineWidth = 2.4;
+    // Recessed armored feather ribs inside upper wing
+    ctx.strokeStyle = 'rgba(5, 8, 17, 0.8)';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(22, -10 + hover);
-    ctx.lineTo(46, -28 - wingFlare + hover);
-    ctx.lineTo(50, -13 - wingFlare * 0.6 + hover);
+    ctx.moveTo(26, -12 + hover);
+    ctx.lineTo(52, -23 - wingFlare * 0.8 + hover);
+    ctx.moveTo(27, -5 + hover);
+    ctx.lineTo(48, -11 - wingFlare * 0.5 + hover);
     ctx.stroke();
 
-    // Lower wing blade
+    // Glowing crimson neon wing leading edge
+    ctx.strokeStyle = '#ff2e7a';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(22, -11 + hover);
+    ctx.lineTo(51, -32 - wingFlare + hover);
+    ctx.lineTo(56, -14 - wingFlare * 0.65 + hover);
+    ctx.stroke();
+    // Bright white-pink highlight along leading tip
+    ctx.strokeStyle = 'rgba(255, 220, 235, 0.72)';
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(32, -18 + hover);
+    ctx.lineTo(51, -32 - wingFlare + hover);
+    ctx.stroke();
+
+    // Lower secondary wing blade
     drawPolygon(ctx, [
-      [18, 6 + hover],
-      [46, 12 + wingFlare * 0.5 + hover],
-      [36, 28 + wingFlare * 0.7 + hover],
-      [15, 18 + hover],
+      [19, 6 + hover],
+      [51, 13 + wingFlare * 0.5 + hover],
+      [40, 32 + wingFlare * 0.75 + hover],
+      [16, 20 + hover],
     ]);
-    ctx.fillStyle = '#2d0c24';
+    const lowerWingGrad = ctx.createLinearGradient(18, 6, 48, 30);
+    lowerWingGrad.addColorStop(0, '#4a1130');
+    lowerWingGrad.addColorStop(1, '#160618');
+    ctx.fillStyle = lowerWingGrad;
     ctx.fill();
-    ctx.strokeStyle = '#050811';
+    ctx.strokeStyle = OUTLINE_COLOR;
     ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    // Articulated side cannon pod
-    roundRectPath(ctx, 27, 4 + hover, 13, 18, 4);
-    ctx.fillStyle = '#334155';
+    // Articulated side rail-cannon pod
+    const podGrad = ctx.createLinearGradient(28, 3 + hover, 42, 23 + hover);
+    podGrad.addColorStop(0, '#64748b');
+    podGrad.addColorStop(0.5, '#334155');
+    podGrad.addColorStop(1, '#0f172a');
+    roundRectPath(ctx, 28, 3 + hover, 14, 21, 4);
+    ctx.fillStyle = podGrad;
     ctx.fill();
-    ctx.strokeStyle = '#050811';
+    ctx.strokeStyle = OUTLINE_COLOR;
     ctx.lineWidth = 1.8;
     ctx.stroke();
-    // Cannon glowing muzzle
-    ctx.fillStyle = frame === 0 ? '#ffea00' : '#ff1744';
-    ctx.fillRect(30, 19 + hover, 7, 4);
+    drawRivet(ctx, 31.5, 6.5 + hover, 1.0);
+    drawRivet(ctx, 38.5, 6.5 + hover, 1.0);
+    // Cannon charging muzzle
+    ctx.fillStyle = frame % 2 === 0 ? '#ffea00' : '#ff1744';
+    ctx.fillRect(31.2, 20.5 + hover, 7.6, 4.2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(33.2, 21.5 + hover, 3.6, 2.0);
 
     ctx.restore();
   }
 
-  // Central Mecha-Leviathan armored dragon hull
+  // 2. Central Cyber Leviathan Dreadnought Armored Hull
   drawPolygon(ctx, [
-    [0, -34 + hover],
-    [22, -22 + hover],
-    [28, 2 + hover],
-    [18, 28 + hover],
-    [0, 38 + hover],
-    [-18, 28 + hover],
-    [-28, 2 + hover],
-    [-22, -22 + hover],
+    [0, -37 + hover],
+    [24, -24 + hover],
+    [31, 2 + hover],
+    [20, 30 + hover],
+    [0, 42 + hover],
+    [-20, 30 + hover],
+    [-31, 2 + hover],
+    [-24, -24 + hover],
   ]);
-  const hullGrad = ctx.createLinearGradient(0, -34, 0, 38);
-  hullGrad.addColorStop(0, '#4c112a');
-  hullGrad.addColorStop(0.5, '#22091c');
-  hullGrad.addColorStop(1, '#100514');
+  const hullGrad = ctx.createLinearGradient(-24, -36 + hover, 24, 42 + hover);
+  hullGrad.addColorStop(0, '#6e193d');
+  hullGrad.addColorStop(0.38, '#380e28');
+  hullGrad.addColorStop(0.75, '#1c081b');
+  hullGrad.addColorStop(1, '#0c0412');
   ctx.fillStyle = hullGrad;
   ctx.fill();
-  ctx.strokeStyle = '#050811';
+  ctx.strokeStyle = OUTLINE_COLOR;
   ctx.lineWidth = 2.2;
   ctx.stroke();
 
-  // Crown horns on top
+  // Layered beveled dorsal carapace plates & rivets
+  ctx.strokeStyle = 'rgba(255, 195, 225, 0.35)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-21, -22 + hover);
+  ctx.lineTo(0, -34 + hover);
+  ctx.lineTo(21, -22 + hover);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(5, 8, 17, 0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-27, 2 + hover);
+  ctx.lineTo(-18, -7 + hover);
+  ctx.moveTo(27, 2 + hover);
+  ctx.lineTo(18, -7 + hover);
+  ctx.moveTo(-18, 25 + hover);
+  ctx.lineTo(0, 35 + hover);
+  ctx.lineTo(18, 25 + hover);
+  ctx.stroke();
+  drawRivet(ctx, -20, -14 + hover, 1.2);
+  drawRivet(ctx, 20, -14 + hover, 1.2);
+  drawRivet(ctx, -23, 9 + hover, 1.2);
+  drawRivet(ctx, 23, 9 + hover, 1.2);
+
+  // 3. Gleaming Golden Crown Horns & Crimson Crest Spire
   for (const side of [-1, 1]) {
+    const hornGrad = ctx.createLinearGradient(
+      side * 8,
+      -26 + hover,
+      side * 24,
+      -52 + hover,
+    );
+    hornGrad.addColorStop(0, '#b45309');
+    hornGrad.addColorStop(0.5, '#ffea00');
+    hornGrad.addColorStop(1, '#fffbeb');
     drawPolygon(ctx, [
-      [side * 8, -28 + hover],
-      [side * 22, -46 + hover],
-      [side * 16, -22 + hover],
+      [side * 8, -30 + hover],
+      [side * 25, -51 + hover],
+      [side * 18, -23 + hover],
     ]);
-    ctx.fillStyle = '#ffea00';
+    ctx.fillStyle = hornGrad;
     ctx.fill();
-    ctx.strokeStyle = '#050811';
+    ctx.strokeStyle = OUTLINE_COLOR;
     ctx.lineWidth = 1.8;
     ctx.stroke();
   }
-  // Center crown crest spire
   drawPolygon(ctx, [
-    [0, -48 + hover],
-    [6, -29 + hover],
-    [0, -24 + hover],
-    [-6, -29 + hover],
+    [0, -54 + hover],
+    [7.2, -31 + hover],
+    [0, -25 + hover],
+    [-7.2, -31 + hover],
   ]);
-  ctx.fillStyle = '#ff1744';
+  const spireGrad = ctx.createLinearGradient(0, -54 + hover, 0, -25 + hover);
+  spireGrad.addColorStop(0, '#ffea00');
+  spireGrad.addColorStop(0.45, '#ff1744');
+  spireGrad.addColorStop(1, '#880e4f');
+  ctx.fillStyle = spireGrad;
   ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.7;
   ctx.stroke();
 
-  // Dark inner visor cavity
+  // 4. Recessed Dark Visor Cavity & Glowing Multi-Ring Central Eye Reactor
   drawPolygon(ctx, [
-    [-18, -6 + hover],
-    [0, -14 + hover],
-    [18, -6 + hover],
-    [13, 12 + hover],
-    [0, 17 + hover],
-    [-13, 12 + hover],
+    [-20, -7 + hover],
+    [0, -16 + hover],
+    [20, -7 + hover],
+    [15, 13 + hover],
+    [0, 19 + hover],
+    [-15, 13 + hover],
   ]);
-  ctx.fillStyle = '#050712';
+  ctx.fillStyle = '#040610';
   ctx.fill();
   ctx.strokeStyle = '#ff2e7a';
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 1.8;
   ctx.stroke();
 
-  // Glowing central crimson/magenta/gold cyber-dragon eye!
-  const eyeGrad = ctx.createRadialGradient(0, 1 + hover, 2, 0, 1 + hover, 13);
+  // Outer reactor mechanical ring
+  ctx.strokeStyle = 'rgba(255, 234, 0, 0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(0, 1.5 + hover, 13.5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Glowing multi-ring Leviathan eye
+  const eyeRy = 8.4 + Math.abs(s) * 1.4;
+  const eyeGrad = ctx.createRadialGradient(0, 1.5 + hover, 1.5, 0, 1.5 + hover, 14);
   eyeGrad.addColorStop(0, '#ffffff');
-  eyeGrad.addColorStop(0.32, '#ffea00');
-  eyeGrad.addColorStop(0.7, '#ff1744');
+  eyeGrad.addColorStop(0.3, '#ffea00');
+  eyeGrad.addColorStop(0.68, '#ff1744');
   eyeGrad.addColorStop(1, '#880e4f');
   ctx.fillStyle = eyeGrad;
   ctx.beginPath();
-  ctx.ellipse(0, 1 + hover, 12, frame === 0 ? 7.5 : 8.8, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 1.5 + hover, 13.2, eyeRy, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Vertical dragon slit pupil
+  // Inner reactor aperture ring
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.arc(0, 1.5 + hover, 6.2, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Vertical cyber-dragon slit pupil & crisp specular gleam
   ctx.fillStyle = '#050811';
   ctx.beginPath();
-  ctx.ellipse(0, 1 + hover, 2.6, 6.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 1.5 + hover, 2.7, 6.8, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(3.5, -1.5 + hover, 2.0, 0, Math.PI * 2);
+  ctx.arc(4.2, -1.6 + hover, 2.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Lower jaw cyber fangs
-  ctx.fillStyle = '#ffea00';
-  drawPolygon(ctx, [
-    [-11, 21 + hover],
-    [-7, 30 + hover],
-    [-3, 22 + hover],
-  ]);
-  ctx.fill();
-  drawPolygon(ctx, [
-    [11, 21 + hover],
-    [7, 30 + hover],
-    [3, 22 + hover],
-  ]);
-  ctx.fill();
+  // 5. Lower jaw armored mandibles / fangs
+  for (const side of [-1, 1]) {
+    drawPolygon(ctx, [
+      [side * 13, 22 + hover],
+      [side * 8.5, 34 + hover],
+      [side * 3.5, 24 + hover],
+    ]);
+    ctx.fillStyle = '#ffea00';
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+  }
+}
+
+// ============================================================================
+// DYNAMIC BOSS PHASE 2 & PHASE 3 LAYER HELPER
+// Called by NeonRenderer so OMEGA NEXUS visually escalates across phases!
+// ============================================================================
+export function drawBossPhaseOverlay(
+  ctx: CanvasRenderingContext2D,
+  bossPhase: number,
+  time: number,
+  scale: number,
+  isFlashing: boolean,
+  layer: 'under' | 'over',
+): void {
+  if (bossPhase < 2 || isFlashing) return;
+
+  ctx.save();
+  ctx.scale(scale, scale);
+  const pulse = 0.5 + 0.5 * Math.sin(time * 9.5);
+
+  if (layer === 'under') {
+    if (bossPhase >= 3) {
+      // PHASE 3: Blazing molten gold-red overdrive energy wings flaring outward!
+      const wingSpread = 6 + Math.sin(time * 12) * 5;
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.scale(side, 1);
+        const wGrad = ctx.createLinearGradient(22, -10, 82, -52);
+        wGrad.addColorStop(0, 'rgba(255, 234, 0, 0.78)');
+        wGrad.addColorStop(0.45, 'rgba(255, 82, 24, 0.58)');
+        wGrad.addColorStop(1, 'rgba(255, 23, 68, 0)');
+
+        // Upper plasma overdrive wing feather
+        drawPolygon(ctx, [
+          [24, -14],
+          [76 + wingSpread, -56 - wingSpread * 0.6],
+          [86 + wingSpread, -22 - wingSpread * 0.3],
+          [52, -4],
+        ]);
+        ctx.fillStyle = wGrad;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(255, 240, 140, ${0.55 + pulse * 0.35})`;
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        // Lower overdrive energy plume wing
+        drawPolygon(ctx, [
+          [24, 10],
+          [74 + wingSpread * 0.7, 16 + wingSpread * 0.5],
+          [54 + wingSpread * 0.5, 44 + wingSpread * 0.6],
+          [20, 24],
+        ]);
+        ctx.fillStyle = wGrad;
+        ctx.fill();
+        ctx.restore();
+      }
+    } else if (bossPhase === 2) {
+      // PHASE 2: Pulsing crimson rage wing halo
+      ctx.strokeStyle = `rgba(255, 23, 68, ${0.42 + pulse * 0.35})`;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 56 + pulse * 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else {
+    // 'over' layer: crimson fracture cracks on hull (Phase 2 & 3) + orbiting cannons (Phase 3)
+    const crackColor =
+      bossPhase >= 3
+        ? `rgba(255, 234, 0, ${0.72 + pulse * 0.28})`
+        : `rgba(255, 42, 92, ${0.65 + pulse * 0.32})`;
+
+    ctx.strokeStyle = crackColor;
+    ctx.lineWidth = bossPhase >= 3 ? 2.4 : 2.0;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // Glowing armor fracture cracks radiating across hull & wings
+    ctx.beginPath();
+    ctx.moveTo(-22, -18);
+    ctx.lineTo(-12, -10);
+    ctx.lineTo(-16, 4);
+    ctx.lineTo(-8, 16);
+
+    ctx.moveTo(22, -18);
+    ctx.lineTo(12, -10);
+    ctx.lineTo(16, 4);
+    ctx.lineTo(8, 16);
+
+    ctx.moveTo(-30, -14);
+    ctx.lineTo(-44, -22);
+    ctx.moveTo(30, -14);
+    ctx.lineTo(44, -22);
+    ctx.stroke();
+
+    // Hot white inner core on cracks
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.4 + pulse * 0.4})`;
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+
+    if (bossPhase >= 3) {
+      // PHASE 3: Orbiting articulated twin side plasma cannons!
+      for (let i = 0; i < 2; i++) {
+        const ang = time * 2.1 + i * Math.PI;
+        const ox = Math.cos(ang) * 66;
+        const oy = Math.sin(ang) * 44;
+
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.rotate(ang + Math.PI * 0.5);
+
+        // Energy tether beam to Boss core
+        ctx.strokeStyle = 'rgba(255, 190, 40, 0.36)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, 26);
+        ctx.stroke();
+
+        // Armored orbiting cannon drone
+        roundRectPath(ctx, -6.5, -10, 13, 20, 3.5);
+        ctx.fillStyle = '#1e1b2e';
+        ctx.fill();
+        ctx.strokeStyle = OUTLINE_COLOR;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        // Gold trim & glowing molten cannon core
+        ctx.strokeStyle = '#ffea00';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(-4.5, -7, 9, 14);
+        ctx.fillStyle = pulse > 0.5 ? '#ffffff' : '#ff3d00';
+        ctx.beginPath();
+        ctx.arc(0, -10, 3.8 + pulse * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  ctx.restore();
 }

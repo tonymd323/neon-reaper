@@ -544,6 +544,8 @@ export interface HudSnapshot {
     maxHp: number;
     isFinal: boolean;
   } | null;
+  bossPhase?: 1 | 2 | 3;
+  bossShielded?: boolean;
   bannerText: string | null;
   fps: number;
 }

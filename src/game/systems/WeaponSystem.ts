@@ -59,6 +59,14 @@ export interface EnemyEntity {
   aiState: 'chase' | 'windup' | 'dash' | 'laser' | 'shoot';
   dashDirX: number;
   dashDirY: number;
+  bossPhase?: 1 | 2 | 3;
+  entranceShieldTimer?: number;
+  phaseInvulnTimer?: number;
+  bossDmgWindowAccum?: number;
+  bossDmgWindowTimer?: number;
+  bossSpiralAngle?: number;
+  bossSpiralTimer?: number;
+  bossDashChainLeft?: number;
   alive: boolean;
 }
 
@@ -110,6 +118,8 @@ export interface EnemyBulletEntity {
   damage: number;
   color: string;
   life: number;
+  homing?: boolean;
+  homingLife?: number;
 }
 
 export interface SlashArcEffect {
@@ -345,6 +355,7 @@ export interface CombatHost {
     scale?: number,
   ): void;
   onEnemyKilled(enemy: EnemyEntity, killerWeapon: WeaponId | 'hazard' | 'ult'): void;
+  onBossPhaseChange?(enemy: EnemyEntity, newPhase: 2 | 3): void;
   triggerEmpClear(x: number, y: number, radius: number, damage: number): void;
 }
 
@@ -583,10 +594,10 @@ export class WeaponSystem {
 
     audio.playOverdrive();
     feel.triggerHitstop(0.055, true);
-    feel.addTrauma(0.65);
+    feel.addTrauma(0.42, 0.62);
     feel.triggerFlash(charDef.color, 0.36);
     feel.triggerVignette(charDef.color, 0.55, 0.7);
-    feel.vibrate([22, 24, 38]);
+    feel.hapticImpact('overdrive');
 
     if (player.characterId === 'nightblade') {
       // Immediate full-screen cross-slash burst
@@ -668,7 +679,8 @@ export class WeaponSystem {
     if (targets.length === 0) return;
 
     audio.playLightning();
-    feel.addTrauma(0.18);
+    feel.addTrauma(0.06, 0.24);
+    feel.hapticImpact('hit');
     const dmg = 58 * stats.damageMult * stats.synergyDamageMult.volt;
 
     for (let s = 0; s < strikes; s++) {
@@ -720,7 +732,8 @@ export class WeaponSystem {
     const dmg = 105 * stats.damageMult * stats.synergyDamageMult.blast;
 
     audio.playExplosion(1.4);
-    feel.addTrauma(0.32);
+    feel.addTrauma(0.14, 0.32);
+    feel.hapticImpact('crit');
 
     for (let i = 0; i < count; i++) {
       let tx = player.x + rng.range(-220, 220);
@@ -946,7 +959,8 @@ export class WeaponSystem {
         const diff = Math.abs(normalizeAngle(enemyAng - ang));
         if (w.evolved || diff <= arcSpread * 0.56 || dx * dx + dy * dy < 38 * 38) {
           hitThisWave.add(e.id);
-          const executeNow = w.evolved && !e.isBoss && e.hp / e.maxHp < 0.22;
+          const executeNow =
+            w.evolved && !e.isBoss && !e.isElite && !e.isObjectiveTarget && e.hp / e.maxHp < 0.22;
           this.applyHit(host, e, {
             damage: executeNow ? e.hp + 999 : damage,
             weaponId: w.id,
@@ -1211,8 +1225,8 @@ export class WeaponSystem {
     const baseAngle = this.getAimAngle(host, 620);
 
     audio.playLaser(w.evolved);
-    feel.addTrauma(w.evolved ? 0.28 : 0.18);
-    feel.addKick(-Math.cos(baseAngle), -Math.sin(baseAngle), w.evolved ? 8 : 5);
+    feel.addTrauma(w.evolved ? 0.08 : 0.05, w.evolved ? 0.26 : 0.22);
+    feel.addKick(-Math.cos(baseAngle), -Math.sin(baseAngle), w.evolved ? 4.5 : 2.8);
 
     const length = 760;
     const beams = Math.min(w.evolved ? 5 : 4, count);
@@ -1397,7 +1411,8 @@ export class WeaponSystem {
     const cone = w.evolved ? 0.68 : 0.56;
 
     audio.playShotgun();
-    feel.addKick(-Math.cos(baseAngle), -Math.sin(baseAngle), w.evolved ? 5.5 : 3.2);
+    feel.addTrauma(0.04, 0.2);
+    feel.addKick(-Math.cos(baseAngle), -Math.sin(baseAngle), w.evolved ? 3.5 : 2.2);
 
     const speed = w.evolved ? 640 : 540;
     const life = Math.max(0.28, (range * 1.35) / speed);
@@ -1441,7 +1456,7 @@ export class WeaponSystem {
     const pulses = Math.min(3, this.getWeaponProjectiles(w, stats));
 
     audio.playExplosion(w.evolved ? 1.25 : 0.85);
-    feel.addTrauma(w.evolved ? 0.28 : 0.14);
+    feel.addTrauma(w.evolved ? 0.08 : 0.05, w.evolved ? 0.28 : 0.22);
 
     if (w.evolved) {
       // Gravity implosion pull ring first
@@ -1772,7 +1787,7 @@ export class WeaponSystem {
     const { enemyHash, audio, feel, rng } = host;
     const rad = Math.max(40, p.explosionRadius);
     audio.playExplosion(p.evolved ? 1.15 : 0.8);
-    feel.addTrauma(p.evolved ? 0.2 : 0.11);
+    feel.addTrauma(p.evolved ? 0.06 : 0.04, p.evolved ? 0.25 : 0.2);
 
     this.shockwaves.push({
       x,
@@ -1853,16 +1868,21 @@ export class WeaponSystem {
         this.laserBeams.splice(i, 1);
         continue;
       }
-      if (!b.isEnemyBeam && b.rotSpeed !== 0) {
+      if (b.rotSpeed !== 0) {
         b.angle += b.rotSpeed * dt;
-        b.x1 = player.x;
-        b.y1 = player.y;
-        b.x2 = player.x + Math.cos(b.angle) * b.length;
-        b.y2 = player.y + Math.sin(b.angle) * b.length;
-        b.tickTimer -= dt;
-        if (b.tickTimer <= 0) {
-          b.tickTimer = 0.14;
-          this.damageEnemiesAlongBeam(host, b, enemyHash, false);
+        if (!b.isEnemyBeam) {
+          b.x1 = player.x;
+          b.y1 = player.y;
+          b.x2 = player.x + Math.cos(b.angle) * b.length;
+          b.y2 = player.y + Math.sin(b.angle) * b.length;
+          b.tickTimer -= dt;
+          if (b.tickTimer <= 0) {
+            b.tickTimer = 0.14;
+            this.damageEnemiesAlongBeam(host, b, enemyHash, false);
+          }
+        } else {
+          b.x2 = b.x1 + Math.cos(b.angle) * b.length;
+          b.y2 = b.y1 + Math.sin(b.angle) * b.length;
         }
       }
     }
@@ -2000,6 +2020,15 @@ export class WeaponSystem {
     if (!enemy.alive) return false;
     const { player, stats, rng, audio, feel } = host;
 
+    // Boss phase transition invulnerability (1.0s during shockwave break)
+    if ((enemy.phaseInvulnTimer ?? 0) > 0) {
+      enemy.hitFlash = Math.max(enemy.hitFlash, 0.05);
+      if (rng.chance(0.22)) {
+        host.spawnDamageText(enemy.x, enemy.y - enemy.radius, '护盾免疫', '#38bdf8', false, 1.05);
+      }
+      return false;
+    }
+
     let dmg = Math.max(1, params.damage);
     if (enemy.isElite || enemy.isBoss) {
       dmg *= stats.bossDamageMult;
@@ -2027,6 +2056,12 @@ export class WeaponSystem {
       dmg *= critMult;
     }
 
+    // Entrance warp-in shield: 90% damage reduction so Boss always makes an unmistakable entrance!
+    const hasEntranceShield = (enemy.entranceShieldTimer ?? 0) > 0;
+    if (hasEntranceShield) {
+      dmg *= 0.1;
+    }
+
     // Thunder 4pc: Volt hits apply 2s of 20% vulnerability
     if (params.synergy === 'volt' && stats.set4pc.thunder) {
       enemy.vulnerableTimer = Math.max(enemy.vulnerableTimer, 2.0);
@@ -2036,8 +2071,66 @@ export class WeaponSystem {
       enemy.shockTimer = Math.max(enemy.shockTimer, 0.25);
     }
 
-    const finalDmg = Math.max(1, Math.round(dmg));
+    let finalDmg = Math.max(1, Math.round(dmg));
+
+    // Anti-insta-melt Adaptive Boss Armor: cap damage per 0.25s window
+    if (enemy.isBoss || enemy.archetype === 'mini_boss') {
+      const capRatio = enemy.isBoss ? 0.045 : 0.08;
+      const windowCap = Math.max(1, Math.round(enemy.maxHp * capRatio));
+      if (enemy.bossDmgWindowTimer === undefined) {
+        enemy.bossDmgWindowTimer = 0.25;
+      }
+      const accum = enemy.bossDmgWindowAccum ?? 0;
+      const remainingAllowance = Math.max(0, windowCap - accum);
+      if (remainingAllowance <= 0) {
+        enemy.hitFlash = Math.max(enemy.hitFlash, 0.04);
+        return false;
+      }
+      finalDmg = Math.min(finalDmg, remainingAllowance);
+      enemy.bossDmgWindowAccum = accum + finalDmg;
+    }
+
     enemy.hp -= finalDmg;
+
+    // 3-Phase Boss gate checks: cleanly trigger Phase 2 (<=66%) & Phase 3 (<=33%) without skipping!
+    if (enemy.isBoss && enemy.hp > 0) {
+      const curPhase = enemy.bossPhase ?? 1;
+      const p2Threshold = enemy.maxHp * 0.66;
+      const p3Threshold = enemy.maxHp * 0.33;
+      if (curPhase === 1 && enemy.hp <= p2Threshold) {
+        enemy.hp = Math.max(1, Math.ceil(p2Threshold));
+        enemy.bossPhase = 2;
+        enemy.phaseInvulnTimer = 1.0;
+        enemy.bossDmgWindowAccum = 0;
+        enemy.bossDmgWindowTimer = 0.25;
+        host.onBossPhaseChange?.(enemy, 2);
+      } else if (curPhase === 2 && enemy.hp <= p3Threshold) {
+        enemy.hp = Math.max(1, Math.ceil(p3Threshold));
+        enemy.bossPhase = 3;
+        enemy.phaseInvulnTimer = 1.0;
+        enemy.bossDmgWindowAccum = 0;
+        enemy.bossDmgWindowTimer = 0.25;
+        host.onBossPhaseChange?.(enemy, 3);
+      }
+    } else if (enemy.isBoss && enemy.hp <= 0) {
+      // Even a massive single blow can never skip Phase 2 or Phase 3!
+      const curPhase = enemy.bossPhase ?? 1;
+      if (curPhase === 1) {
+        enemy.hp = Math.max(1, Math.ceil(enemy.maxHp * 0.66));
+        enemy.bossPhase = 2;
+        enemy.phaseInvulnTimer = 1.0;
+        enemy.bossDmgWindowAccum = 0;
+        enemy.bossDmgWindowTimer = 0.25;
+        host.onBossPhaseChange?.(enemy, 2);
+      } else if (curPhase === 2) {
+        enemy.hp = Math.max(1, Math.ceil(enemy.maxHp * 0.33));
+        enemy.bossPhase = 3;
+        enemy.phaseInvulnTimer = 1.0;
+        enemy.bossDmgWindowAccum = 0;
+        enemy.bossDmgWindowTimer = 0.25;
+        host.onBossPhaseChange?.(enemy, 3);
+      }
+    }
 
     // Track damage per weapon
     const wState = this.weapons.get(params.weaponId);
@@ -2070,7 +2163,7 @@ export class WeaponSystem {
         nx * rng.range(70, 180) + rng.range(-45, 45),
         ny * rng.range(70, 180) + rng.range(-45, 45),
         isCrit ? 4.2 : 2.6,
-        isCrit ? '#ffd54f' : '#ffffff',
+        hasEntranceShield ? '#38bdf8' : isCrit ? '#ffd54f' : '#ffffff',
         0.22,
         true,
       );
@@ -2078,6 +2171,8 @@ export class WeaponSystem {
 
     if (params.isExecute) {
       host.spawnDamageText(enemy.x, enemy.y - enemy.radius, '斩杀!', '#ff2e7a', true, 1.45);
+    } else if (hasEntranceShield) {
+      host.spawnDamageText(enemy.x, enemy.y - enemy.radius, `${finalDmg}`, '#38bdf8', false, 1.0);
     } else if (isCrit) {
       host.spawnDamageText(enemy.x, enemy.y - enemy.radius, `${finalDmg}!`, '#ffd54f', true, 1.38);
     } else {
@@ -2093,16 +2188,22 @@ export class WeaponSystem {
 
     audio.playHit(isCrit);
 
-    if (isCrit && (params.isHeavy || enemy.isElite || enemy.isBoss)) {
-      feel.triggerHitstop(enemy.isBoss ? 0.036 : 0.022);
-      feel.addTrauma(enemy.isBoss ? 0.16 : 0.08);
+    if (isCrit) {
+      feel.hapticImpact('crit');
+      if (params.isHeavy || enemy.isElite || enemy.isBoss) {
+        feel.triggerHitstop(enemy.isBoss ? 0.032 : 0.02);
+        feel.addTrauma(enemy.isBoss ? 0.07 : 0.04, enemy.isBoss ? 0.28 : 0.22);
+      }
+    } else if (params.isHeavy && (enemy.isBoss || enemy.isElite)) {
+      feel.hapticImpact('hit');
     }
 
-    // Legendary Aspect: Execute Boom (<18% HP non-boss instant execute + mini explosion)
+    // Legendary Aspect: Execute Boom (<18% HP non-boss/non-elite instant execute + mini explosion)
     let executedByAspect = false;
     if (
       enemy.hp > 0 &&
       !enemy.isBoss &&
+      !enemy.isElite &&
       !enemy.isObjectiveTarget &&
       stats.aspects.has('execute_boom') &&
       enemy.hp / enemy.maxHp < 0.18
