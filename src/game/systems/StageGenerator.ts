@@ -14,9 +14,23 @@ import type {
   StageObjectiveType,
 } from '../types';
 
-export const STAGE_DURATION_SEC = 300;
-export const ENDLESS_SHIFT_INTERVAL_SEC = 90;
-export const DEFAULT_ARENA_RADIUS = 1600;
+export const STAGE_DURATION_SEC = 180;
+export const ENDLESS_SHIFT_INTERVAL_SEC = 75;
+export const DEFAULT_ARENA_RADIUS = 2800;
+
+function clampPointToRadius(
+  x: number,
+  y: number,
+  maxRadius: number,
+): { x: number; y: number } {
+  const safeR = Math.max(40, maxRadius);
+  const d = Math.hypot(x, y);
+  if (d > safeR && d > 0.001) {
+    const s = safeR / d;
+    return { x: x * s, y: y * s };
+  }
+  return { x, y };
+}
 
 export interface StageGenerateOptions {
   seed?: string;
@@ -135,6 +149,41 @@ function createHazard(
         isActive: true,
         isTelegraphing: false,
       };
+    case 'plasma_mine':
+      return {
+        id,
+        type,
+        biome,
+        x,
+        y,
+        radius: rng.range(54, 62),
+        angle: rng.range(0, Math.PI * 2),
+        phase: 0,
+        cycleDuration: 0,
+        telegraphDuration: 0.75,
+        activeDuration: 0.35,
+        isActive: false,
+        isTelegraphing: false,
+        armedTimer: 0,
+        cooldownTimer: 0,
+        triggered: false,
+      };
+    case 'laser_gate':
+      return {
+        id,
+        type,
+        biome,
+        x,
+        y,
+        radius: rng.range(96, 116),
+        angle: rng.range(0, Math.PI * 2),
+        phase: rng.range(0, 7.2),
+        cycleDuration: 7.2,
+        telegraphDuration: 1.3,
+        activeDuration: 2.6,
+        isActive: false,
+        isTelegraphing: false,
+      };
   }
 }
 
@@ -146,25 +195,36 @@ export function generateHazardsForBiome(
   centerY = 0,
 ): StageHazard[] {
   const hazards: StageHazard[] = [];
-  const safeOriginRadius = 185;
-  const maxSpawnRadius = Math.max(520, arenaRadius * 0.78);
+  const safeOriginRadius = 210;
+  const maxSpawnRadius = Math.max(640, arenaRadius * 0.84);
+  const arenaClampRadius = Math.max(240, arenaRadius - 150);
 
   const plan: Array<{ type: StageHazard['type']; count: number }> =
     biome === 'neon_ruins'
-      ? [{ type: 'energy_pillar', count: 14 }]
+      ? [
+          { type: 'energy_pillar', count: 14 },
+          { type: 'plasma_mine', count: 10 },
+          { type: 'laser_gate', count: 8 },
+        ]
       : biome === 'plasma_reactor'
         ? [
-            { type: 'lava_fissure', count: 10 },
-            { type: 'energy_pillar', count: 5 },
+            { type: 'lava_fissure', count: 14 },
+            { type: 'energy_pillar', count: 6 },
+            { type: 'plasma_mine', count: 8 },
+            { type: 'laser_gate', count: 6 },
           ]
         : biome === 'cryo_datastream'
           ? [
-              { type: 'cryo_boost', count: 7 },
-              { type: 'cryo_slow', count: 7 },
+              { type: 'cryo_boost', count: 9 },
+              { type: 'cryo_slow', count: 9 },
+              { type: 'plasma_mine', count: 8 },
+              { type: 'laser_gate', count: 6 },
             ]
           : [
-              { type: 'void_vortex', count: 6 },
-              { type: 'overclock_ring', count: 6 },
+              { type: 'void_vortex', count: 8 },
+              { type: 'overclock_ring', count: 8 },
+              { type: 'plasma_mine', count: 8 },
+              { type: 'laser_gate', count: 6 },
             ];
 
   let idx = 0;
@@ -175,12 +235,19 @@ export function generateHazardsForBiome(
       for (let attempt = 0; attempt < 18; attempt++) {
         const angle = rng.range(0, Math.PI * 2);
         const dist = Math.sqrt(rng.next()) * (maxSpawnRadius - safeOriginRadius) + safeOriginRadius;
-        const cx = centerX + Math.cos(angle) * dist;
-        const cy = centerY + Math.sin(angle) * dist;
+        const clamped = clampPointToRadius(
+          centerX + Math.cos(angle) * dist,
+          centerY + Math.sin(angle) * dist,
+          arenaClampRadius,
+        );
+        const cx = clamped.x;
+        const cy = clamped.y;
+        const distToCenter = Math.hypot(cx - centerX, cy - centerY);
+        if (distToCenter < safeOriginRadius * 0.85) continue;
         const tooClose = hazards.some((h) => {
           const dx = h.x - cx;
           const dy = h.y - cy;
-          return dx * dx + dy * dy < (h.radius + 110) * (h.radius + 110);
+          return dx * dx + dy * dy < (h.radius + 115) * (h.radius + 115);
         });
         x = cx;
         y = cy;
@@ -203,7 +270,85 @@ export function generateHazardsForBiome(
   return hazards;
 }
 
+const MAX_TOTAL_HAZARDS = 48;
+
+export function spawnMidRunTraps(
+  hazards: StageHazard[],
+  biome: BiomeId,
+  playerX: number,
+  playerY: number,
+  arenaRadius: number,
+  rng: SeededRng,
+  count = 3,
+): StageHazard[] {
+  const added: StageHazard[] = [];
+  if (hazards.length >= MAX_TOTAL_HAZARDS || count <= 0) return added;
+
+  const trapPool: StageHazard['type'][] =
+    biome === 'plasma_reactor'
+      ? ['plasma_mine', 'plasma_mine', 'laser_gate', 'lava_fissure']
+      : biome === 'void_singularity'
+        ? ['plasma_mine', 'laser_gate', 'laser_gate', 'void_vortex']
+        : biome === 'cryo_datastream'
+          ? ['plasma_mine', 'plasma_mine', 'laser_gate', 'cryo_slow']
+          : ['plasma_mine', 'plasma_mine', 'laser_gate', 'laser_gate'];
+
+  const clampR = Math.max(200, arenaRadius - 150);
+
+  for (let i = 0; i < count; i++) {
+    if (hazards.length >= MAX_TOTAL_HAZARDS) break;
+    const type = rng.pick(trapPool);
+    let placed = false;
+    let x = playerX;
+    let y = playerY;
+
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const angle = rng.range(0, Math.PI * 2);
+      const dist = rng.range(210, 560);
+      const cand = clampPointToRadius(
+        playerX + Math.cos(angle) * dist,
+        playerY + Math.sin(angle) * dist,
+        clampR,
+      );
+      // Never spawn directly on top of the player (< 160px)
+      if (Math.hypot(cand.x - playerX, cand.y - playerY) < 165) continue;
+      const tooClose = hazards.some((h) => {
+        const dx = h.x - cand.x;
+        const dy = h.y - cand.y;
+        return dx * dx + dy * dy < (h.radius + 95) * (h.radius + 95);
+      });
+      if (!tooClose) {
+        x = cand.x;
+        y = cand.y;
+        placed = true;
+        break;
+      }
+    }
+
+    if (!placed) continue;
+
+    const hz = createHazard(
+      `hz_mid_${biome}_${hazards.length + 1}_${rng.int(100, 9999)}`,
+      biome,
+      type,
+      Math.round(x),
+      Math.round(y),
+      rng,
+    );
+    // For periodic mid-run traps like laser_gate / lava_fissure, start in idle/telegraph safely
+    if (hz.cycleDuration > 0) {
+      hz.phase = Math.max(0, hz.cycleDuration - hz.activeDuration - hz.telegraphDuration);
+    }
+    updateSingleHazardState(hz);
+    hazards.push(hz);
+    added.push(hz);
+  }
+
+  return added;
+}
+
 function updateSingleHazardState(h: StageHazard): void {
+  if (h.type === 'plasma_mine') return;
   if (h.cycleDuration <= 0) {
     h.isActive = true;
     h.isTelegraphing = false;
@@ -219,6 +364,34 @@ function updateSingleHazardState(h: StageHazard): void {
 export function updateHazards(hazards: StageHazard[], dt: number): void {
   for (let i = 0; i < hazards.length; i++) {
     const h = hazards[i];
+    if (h.type === 'plasma_mine') {
+      if (h.isActive) {
+        h.phase -= dt;
+        if (h.phase <= 0) {
+          h.isActive = false;
+          h.isTelegraphing = false;
+          h.triggered = false;
+          h.phase = 0;
+          h.cooldownTimer = 9.0;
+        }
+      } else if (h.isTelegraphing || (h.armedTimer ?? 0) > 0) {
+        h.isTelegraphing = true;
+        h.armedTimer = Math.max(0, (h.armedTimer ?? 0) - dt);
+        if (h.armedTimer <= 0) {
+          h.isTelegraphing = false;
+          h.isActive = true;
+          h.triggered = true;
+          h.phase = h.activeDuration || 0.35;
+        }
+      } else if ((h.cooldownTimer ?? 0) > 0) {
+        h.cooldownTimer = Math.max(0, (h.cooldownTimer ?? 0) - dt);
+        h.isActive = false;
+        h.isTelegraphing = false;
+        h.triggered = false;
+      }
+      continue;
+    }
+
     if (h.cycleDuration > 0) {
       h.phase = (h.phase + dt) % h.cycleDuration;
       updateSingleHazardState(h);
@@ -385,6 +558,7 @@ export interface SpawnObjectiveOptions {
   rng?: SeededRng;
   playerX: number;
   playerY: number;
+  arenaRadius?: number;
   tier: number;
   elapsedSec: number;
   index: number;
@@ -400,11 +574,41 @@ export function spawnStageObjective(options: SpawnObjectiveOptions): StageObject
   ];
   const type = options.type ?? rng.pick(types);
 
-  const angle = rng.range(0, Math.PI * 2);
-  const dist = rng.range(340, 520);
-  const x = Math.round(options.playerX + Math.cos(angle) * dist);
-  const y = Math.round(options.playerY + Math.sin(angle) * dist);
-  const scale = 1 + (options.tier - 1) * 0.35 + options.elapsedSec / 240;
+  const arenaRadius = options.arenaRadius ?? DEFAULT_ARENA_RADIUS;
+  const maxObjRadius = Math.max(120, arenaRadius - 220);
+
+  let chosenX = options.playerX;
+  let chosenY = options.playerY;
+  let foundNatural = false;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const angle = rng.range(0, Math.PI * 2);
+    const dist = rng.range(320, 580);
+    const cx = options.playerX + Math.cos(angle) * dist;
+    const cy = options.playerY + Math.sin(angle) * dist;
+    if (Math.hypot(cx, cy) <= maxObjRadius) {
+      chosenX = cx;
+      chosenY = cy;
+      foundNatural = true;
+      break;
+    }
+  }
+  if (!foundNatural) {
+    // Player is near arena edge; bias inward toward origin so objective stays reachable & interesting
+    const inwardAng = Math.atan2(-options.playerY, -options.playerX) + rng.range(-0.9, 0.9);
+    const dist = rng.range(320, 520);
+    const clamped = clampPointToRadius(
+      options.playerX + Math.cos(inwardAng) * dist,
+      options.playerY + Math.sin(inwardAng) * dist,
+      maxObjRadius,
+    );
+    chosenX = clamped.x;
+    chosenY = clamped.y;
+  }
+
+  const finalClamped = clampPointToRadius(chosenX, chosenY, maxObjRadius);
+  const x = Math.round(finalClamped.x);
+  const y = Math.round(finalClamped.y);
+  const scale = 1 + (options.tier - 1) * 0.35 + options.elapsedSec / 200;
 
   if (type === 'capture_beacon') {
     return {

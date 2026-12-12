@@ -114,7 +114,9 @@ export type StageHazardType =
   | 'cryo_boost'
   | 'cryo_slow'
   | 'void_vortex'
-  | 'overclock_ring';
+  | 'overclock_ring'
+  | 'plasma_mine'
+  | 'laser_gate';
 
 export type StageObjectiveType =
   | 'capture_beacon'
@@ -391,6 +393,20 @@ export interface StageHazard {
   telegraphDuration: number;
   isActive: boolean;
   isTelegraphing: boolean;
+  armedTimer?: number;
+  cooldownTimer?: number;
+  triggered?: boolean;
+}
+
+export interface WarpPortal {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  timer: number;
+  maxTimer: number;
+  color: string;
+  count: number;
 }
 
 export interface StageObjective {
@@ -538,6 +554,9 @@ export interface HudSnapshot {
   weapons: WeaponSlotHud[];
   passives: PassiveSlotHud[];
   activeObjective: StageObjective | null;
+  objectiveDistance?: number;
+  objectiveAngle?: number;
+  objectiveReward?: string;
   boss: {
     name: string;
     hp: number;

@@ -21,6 +21,16 @@ export type EnemySpriteKey =
   | 'golden_runner'
   | 'hive_core';
 
+export type PickupSpriteKey =
+  | 'xp_small'
+  | 'xp_mid'
+  | 'xp_large'
+  | 'gold'
+  | 'medkit'
+  | 'magnet'
+  | 'emp_nuke'
+  | 'chest';
+
 export type AnimFrame = 0 | 1 | 2 | 3;
 
 export interface SpriteEntry {
@@ -116,6 +126,7 @@ function cycle4(frame: AnimFrame): { s: number; c: number; s2: number; t: number
 export class SpriteAtlas {
   private heroes = new Map<HeroSpriteKey, SpriteEntry>();
   private enemies = new Map<EnemySpriteKey, SpriteEntry>();
+  private pickups = new Map<PickupSpriteKey, HTMLCanvasElement>();
   private initialized = false;
 
   public init(): void {
@@ -139,6 +150,16 @@ export class SpriteAtlas {
     this.registerEnemy('hive_core', 68, 128, 2.6, drawHiveCore);
     this.registerEnemy('mini_boss', 92, 192, 3.0, drawMiniBoss);
     this.registerEnemy('boss', 136, 280, 3.4, drawBossOmegaNexus);
+
+    // 8 Iconic Supersampled Pickup Sprites (64x64 with crisp #050811 outer outline)
+    this.registerPickup('xp_small', 32, 64, 1.9, drawPickupXpSmall);
+    this.registerPickup('xp_mid', 32, 64, 1.9, drawPickupXpMid);
+    this.registerPickup('xp_large', 32, 64, 1.9, drawPickupXpLarge);
+    this.registerPickup('gold', 32, 64, 1.9, drawPickupGold);
+    this.registerPickup('medkit', 32, 64, 2.0, drawPickupMedkit);
+    this.registerPickup('magnet', 32, 64, 2.0, drawPickupMagnet);
+    this.registerPickup('emp_nuke', 32, 64, 2.0, drawPickupEmpNuke);
+    this.registerPickup('chest', 32, 64, 2.0, drawPickupChest);
   }
 
   public getHero(id: HeroSpriteKey): SpriteEntry | null {
@@ -157,6 +178,19 @@ export class SpriteAtlas {
             ? 'shooter'
             : (key as EnemySpriteKey);
     return this.enemies.get(normalized) ?? this.enemies.get('swarmer') ?? null;
+  }
+
+  public getPickupSprite(
+    kind: PickupSpriteKey | 'xp_med' | 'nuke',
+  ): HTMLCanvasElement | null {
+    if (!this.initialized) this.init();
+    const normalized: PickupSpriteKey =
+      kind === 'xp_med'
+        ? 'xp_mid'
+        : kind === 'nuke'
+          ? 'emp_nuke'
+          : kind;
+    return this.pickups.get(normalized) ?? null;
   }
 
   /**
@@ -195,6 +229,27 @@ export class SpriteAtlas {
   ): void {
     const entry = this.bakeEntry(logicalSize, pixelSize, outlineLogicalPx, drawFn);
     if (entry) this.enemies.set(key, entry);
+  }
+
+  private registerPickup(
+    key: PickupSpriteKey,
+    logicalSize: number,
+    pixelSize: number,
+    outlineLogicalPx: number,
+    drawFn: (ctx: CanvasRenderingContext2D) => void,
+  ): void {
+    try {
+      const baked = this.bakeFrame(
+        logicalSize,
+        pixelSize,
+        outlineLogicalPx,
+        (ctx) => drawFn(ctx),
+        0,
+      );
+      if (baked) this.pickups.set(key, baked.normal);
+    } catch {
+      // Safe no-op in headless environments
+    }
   }
 
   private bakeEntry(
@@ -2557,4 +2612,574 @@ export function drawBossPhaseOverlay(
   }
 
   ctx.restore();
+}
+
+// ============================================================================
+// ICONIC PICKUP SPRITES (32x32 logical -> 64x64 supersampled, crisp #050811 outline)
+// High-contrast silhouettes & faceted highlights so every drop reads instantly!
+// ============================================================================
+
+/** 1. Tier 1 XP: Sharp faceted cyan diamond energy crystal shard */
+function drawPickupXpSmall(ctx: CanvasRenderingContext2D): void {
+  // Base diamond silhouette
+  const top: [number, number] = [0, -12.5];
+  const right: [number, number] = [9.2, 0];
+  const bottom: [number, number] = [0, 12.5];
+  const left: [number, number] = [-9.2, 0];
+
+  // Upper-left bright facet
+  drawPolygon(ctx, [top, [0, 0], left]);
+  ctx.fillStyle = '#a5f3fc';
+  ctx.fill();
+
+  // Upper-right radiant cyan facet
+  drawPolygon(ctx, [top, right, [0, 0]]);
+  ctx.fillStyle = '#00f0ff';
+  ctx.fill();
+
+  // Lower-left mid-teal facet
+  drawPolygon(ctx, [left, [0, 0], bottom]);
+  ctx.fillStyle = '#06b6d4';
+  ctx.fill();
+
+  // Lower-right deep shaded facet
+  drawPolygon(ctx, [[0, 0], right, bottom]);
+  ctx.fillStyle = '#0369a1';
+  ctx.fill();
+
+  // Inner bright core lozenge
+  drawPolygon(ctx, [
+    [0, -6.4],
+    [4.4, 0],
+    [0, 6.4],
+    [-4.4, 0],
+  ]);
+  ctx.fillStyle = '#e0faff';
+  ctx.fill();
+
+  // Outer crystal seam & crisp central specular glint
+  drawPolygon(ctx, [top, right, bottom, left]);
+  ctx.strokeStyle = '#0c4a6e';
+  ctx.lineWidth = 1.0;
+  ctx.stroke();
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.moveTo(-4.8, -4.4);
+  ctx.lineTo(0, -10.4);
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(-1.2, -3.2, 1.4, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** 2. Tier 2 XP: Bright emerald hexagonal energy prism with white inner core facet */
+function drawPickupXpMid(ctx: CanvasRenderingContext2D): void {
+  const r = 11.8;
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i < 6; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 3;
+    pts.push([Math.cos(a) * r, Math.sin(a) * r]);
+  }
+
+  // Faceted hexagonal bevel triangles
+  const facetColors = [
+    '#6ee7b7',
+    '#2dff92',
+    '#10b981',
+    '#047857',
+    '#059669',
+    '#a7f3d0',
+  ];
+  for (let i = 0; i < 6; i++) {
+    const next = (i + 1) % 6;
+    drawPolygon(ctx, [[0, 0], pts[i], pts[next]]);
+    ctx.fillStyle = facetColors[i];
+    ctx.fill();
+  }
+
+  // Crisp inner elevated hexagonal table
+  const innerPts: Array<[number, number]> = [];
+  for (let i = 0; i < 6; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 3;
+    innerPts.push([Math.cos(a) * 6.5, Math.sin(a) * 6.5]);
+  }
+  const coreGrad = ctx.createLinearGradient(-5, -6, 5, 6);
+  coreGrad.addColorStop(0, '#ffffff');
+  coreGrad.addColorStop(0.5, '#6ee7b7');
+  coreGrad.addColorStop(1, '#10b981');
+  drawPolygon(ctx, innerPts);
+  ctx.fillStyle = coreGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#065f46';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+
+  // Pure white inner diamond core glint
+  drawPolygon(ctx, [
+    [0, -4.4],
+    [3.6, 0],
+    [0, 4.4],
+    [-3.6, 0],
+  ]);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  // Outer emerald rim & top-left specular arc
+  drawPolygon(ctx, pts);
+  ctx.strokeStyle = '#064e3b';
+  ctx.lineWidth = 1.0;
+  ctx.stroke();
+
+  drawSpecularArc(ctx, pts[5][0] * 0.85, pts[5][1] * 0.85, pts[0][0] * 0.85, pts[0][1] * 0.85, 0.9, 1.35);
+}
+
+/** 3. Tier 3 XP: Radiant violet-gold 4-point star crystal */
+function drawPickupXpLarge(ctx: CanvasRenderingContext2D): void {
+  // Diagonal secondary gold crystal spikes behind main star
+  const diagR = 9.0;
+  const diagIn = 3.2;
+  const diagPts: Array<[number, number]> = [];
+  for (let i = 0; i < 8; i++) {
+    const a = Math.PI / 4 + (i * Math.PI) / 4;
+    const rad = i % 2 === 0 ? diagR : diagIn;
+    diagPts.push([Math.cos(a) * rad, Math.sin(a) * rad]);
+  }
+  drawPolygon(ctx, diagPts);
+  const goldGrad = ctx.createLinearGradient(-8, -8, 8, 8);
+  goldGrad.addColorStop(0, '#fff7cc');
+  goldGrad.addColorStop(0.5, '#ffd54f');
+  goldGrad.addColorStop(1, '#d97706');
+  ctx.fillStyle = goldGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  // Primary 4-point radiant violet-gold star crystal
+  const outer = 13.0;
+  const inner = 4.5;
+  const starPts: Array<[number, number]> = [];
+  for (let i = 0; i < 8; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 4;
+    const rad = i % 2 === 0 ? outer : inner;
+    starPts.push([Math.cos(a) * rad, Math.sin(a) * rad]);
+  }
+
+  // Faceted star quadrants (bright violet-gold top-left -> rich amethyst bottom-right)
+  const qColors = ['#f5d0fe', '#e879f9', '#d946ef', '#a21caf', '#9333ea', '#c084fc', '#fde68a', '#ffd54f'];
+  for (let i = 0; i < 8; i++) {
+    const next = (i + 1) % 8;
+    drawPolygon(ctx, [[0, 0], starPts[i], starPts[next]]);
+    ctx.fillStyle = qColors[i];
+    ctx.fill();
+  }
+
+  drawPolygon(ctx, starPts);
+  ctx.strokeStyle = '#4a044e';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+
+  // Golden halo ring around core
+  ctx.strokeStyle = '#ffd54f';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, 4.4, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Blazing white diamond core
+  drawPolygon(ctx, [
+    [0, -4.2],
+    [4.2, 0],
+    [0, 4.2],
+    [-4.2, 0],
+  ]);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+}
+
+/** 4. Gold: Thick embossed golden cyber-coin with dark metallic rim, inner ring & crisp ¥ emblem */
+function drawPickupGold(ctx: CanvasRenderingContext2D): void {
+  // 2.5D thick coin lower edge depth
+  ctx.fillStyle = '#92400e';
+  ctx.beginPath();
+  ctx.arc(0, 1.8, 11.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer golden coin face
+  const coinGrad = ctx.createLinearGradient(-9, -11, 9, 10);
+  coinGrad.addColorStop(0, '#fff7cc');
+  coinGrad.addColorStop(0.32, '#ffd54f');
+  coinGrad.addColorStop(0.72, '#f59e0b');
+  coinGrad.addColorStop(1, '#b45309');
+  ctx.fillStyle = coinGrad;
+  ctx.beginPath();
+  ctx.arc(0, -0.4, 11.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Dark metallic rim seam
+  ctx.strokeStyle = '#451a03';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+
+  // Recessed inner metallic coin ring
+  const innerGrad = ctx.createRadialGradient(-2.5, -3.5, 1.5, 0, -0.4, 8.6);
+  innerGrad.addColorStop(0, '#fef08a');
+  innerGrad.addColorStop(0.6, '#eab308');
+  innerGrad.addColorStop(1, '#a16207');
+  ctx.fillStyle = innerGrad;
+  ctx.beginPath();
+  ctx.arc(0, -0.4, 8.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#713f12';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+
+  // Crisp embossed dark shadow + bright gold-white '¥' cyber-credit emblem
+  const drawYen = (ox: number, oy: number, color: string, lw: number) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    // V top arms
+    ctx.moveTo(-4.0 + ox, -5.2 + oy);
+    ctx.lineTo(0 + ox, -0.4 + oy);
+    ctx.lineTo(4.0 + ox, -5.2 + oy);
+    // Vertical stem
+    ctx.moveTo(0 + ox, -0.4 + oy);
+    ctx.lineTo(0 + ox, 5.4 + oy);
+    // Twin horizontal currency bars
+    ctx.moveTo(-3.8 + ox, 0.8 + oy);
+    ctx.lineTo(3.8 + ox, 0.8 + oy);
+    ctx.moveTo(-3.4 + ox, 3.2 + oy);
+    ctx.lineTo(3.4 + ox, 3.2 + oy);
+    ctx.stroke();
+  };
+  drawYen(0.6, 0.8, '#713f12', 2.3);
+  drawYen(0, 0, '#fffbeb', 1.8);
+
+  // Top-left glossy coin rim highlight
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(0, -0.4, 9.8, -Math.PI * 0.82, -Math.PI * 0.28);
+  ctx.stroke();
+}
+
+/** 5. Medkit: Crisp white-and-emerald tactical medical crate with bold glowing green '+' cross */
+function drawPickupMedkit(ctx: CanvasRenderingContext2D): void {
+  // Top metallic carry handle
+  roundRectPath(ctx, -5.0, -12.6, 10.0, 4.6, 1.8);
+  ctx.fillStyle = '#334155';
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = '#050811';
+  ctx.fillRect(-2.6, -11.0, 5.2, 2.0);
+
+  // 2.5D lower armored base shadow lip
+  roundRectPath(ctx, -12.2, -7.2, 24.4, 19.6, 3.8);
+  ctx.fillStyle = '#475569';
+  ctx.fill();
+
+  // Crisp white/silver tactical medical crate body
+  const crateGrad = ctx.createLinearGradient(-12, -9, 12, 11);
+  crateGrad.addColorStop(0, '#ffffff');
+  crateGrad.addColorStop(0.55, '#e2e8f0');
+  crateGrad.addColorStop(1, '#94a3b8');
+  roundRectPath(ctx, -12.2, -9.0, 24.4, 19.2, 3.8);
+  ctx.fillStyle = crateGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // Tactical emerald corner bumper bands
+  ctx.fillStyle = '#059669';
+  ctx.fillRect(-11.8, -8.5, 4.2, 3.0);
+  ctx.fillRect(7.6, -8.5, 4.2, 3.0);
+  ctx.fillRect(-11.8, 6.8, 4.2, 3.0);
+  ctx.fillRect(7.6, 6.8, 4.2, 3.0);
+
+  // Dark recessed center badge behind medical cross
+  roundRectPath(ctx, -8.4, -6.2, 16.8, 13.6, 2.8);
+  ctx.fillStyle = '#0b1926';
+  ctx.fill();
+
+  // Bold glowing emerald '+' medical cross
+  ctx.fillStyle = '#047857';
+  ctx.fillRect(-2.8, -5.0, 5.6, 11.4);
+  ctx.fillRect(-6.0, -1.8, 12.0, 5.0);
+
+  ctx.fillStyle = '#2cff88';
+  ctx.fillRect(-2.1, -4.6, 4.2, 10.2);
+  ctx.fillRect(-5.3, -1.4, 10.6, 3.8);
+
+  // Crisp white specular cross highlight
+  ctx.fillStyle = '#d1fae5';
+  ctx.fillRect(-1.4, -3.9, 1.5, 8.2);
+  ctx.fillRect(-4.6, -0.9, 8.4, 1.3);
+
+  // Top edge specular highlight on crate lid
+  drawSpecularArc(ctx, -8.0, -7.8, 8.0, -7.8, 0.9, 1.2);
+}
+
+/** 6. Magnet: Iconic U-shaped Horseshoe Magnet (red arch + silver tips + electric-blue arc) */
+function drawPickupMagnet(ctx: CanvasRenderingContext2D): void {
+  ctx.save();
+  ctx.translate(0, 1.2);
+
+  // Outer red horseshoe U-arch (arms pointing upward for unmistakable magnetic pull silhouette)
+  const archGrad = ctx.createLinearGradient(-11, -6, 11, 11);
+  archGrad.addColorStop(0, '#ff4d6d');
+  archGrad.addColorStop(0.45, '#ef233c');
+  archGrad.addColorStop(1, '#991b1b');
+
+  // Draw thick U-shaped polygon via stroked open path? Use filled path so bevel & tips stay ultra-crisp!
+  ctx.beginPath();
+  ctx.arc(0, 0.5, 11.2, 0, Math.PI, false); // outer bottom semicircle
+  ctx.lineTo(-11.2, -5.0);
+  ctx.lineTo(-5.4, -5.0);
+  ctx.lineTo(-5.4, 0.5);
+  ctx.arc(0, 0.5, 5.4, Math.PI, 0, true); // inner bottom semicircle
+  ctx.lineTo(5.4, -5.0);
+  ctx.lineTo(11.2, -5.0);
+  ctx.closePath();
+  ctx.fillStyle = archGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#450a0a';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+
+  // Glossy specular ridge along outer red horseshoe curve
+  ctx.strokeStyle = 'rgba(255, 200, 210, 0.65)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(0, 0.5, 9.2, Math.PI * 0.18, Math.PI * 0.82);
+  ctx.stroke();
+
+  // Gleaming silver-chrome magnetic pole tips (left & right)
+  for (const side of [-1, 1]) {
+    const tx = side < 0 ? -11.4 : 5.2;
+    const tipGrad = ctx.createLinearGradient(tx, -11.5, tx + 6.2, -4.5);
+    tipGrad.addColorStop(0, '#ffffff');
+    tipGrad.addColorStop(0.5, '#cbd5e1');
+    tipGrad.addColorStop(1, '#64748b');
+    roundRectPath(ctx, tx, -11.2, 6.2, 6.6, 1.3);
+    ctx.fillStyle = tipGrad;
+    ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Metallic bevel highlight on pole tip
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(tx + 1.1, -10.0, 2.0, 4.2);
+  }
+
+  // Crackling electric-blue energy arc leaping between the two silver tips!
+  ctx.strokeStyle = '#00f0ff';
+  ctx.lineWidth = 3.2;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-6.2, -9.2);
+  ctx.lineTo(-2.4, -12.6);
+  ctx.lineTo(0.2, -8.2);
+  ctx.lineTo(3.2, -12.4);
+  ctx.lineTo(6.2, -9.2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/** 7. EMP Nuke: Bold black-and-yellow hazard EMP Bomb orb with lightning core & red detonator cap */
+function drawPickupEmpNuke(ctx: CanvasRenderingContext2D): void {
+  // Side metallic stabilizer fins
+  for (const side of [-1, 1]) {
+    drawPolygon(ctx, [
+      [side * 9.5, -2.5],
+      [side * 13.0, -5.0],
+      [side * 13.0, 4.5],
+      [side * 9.5, 3.0],
+    ]);
+    ctx.fillStyle = '#334155';
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE_COLOR;
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+  }
+
+  // Top metallic collar + glowing crimson detonator cap
+  roundRectPath(ctx, -4.6, -12.0, 9.2, 4.2, 1.2);
+  ctx.fillStyle = '#475569';
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+
+  const capGrad = ctx.createRadialGradient(-1, -12.5, 0.5, 0, -11.8, 4.2);
+  capGrad.addColorStop(0, '#fff1f2');
+  capGrad.addColorStop(0.35, '#ff1744');
+  capGrad.addColorStop(1, '#991b1b');
+  ctx.fillStyle = capGrad;
+  ctx.beginPath();
+  ctx.arc(0, -11.5, 3.3, Math.PI, 0, false);
+  ctx.lineTo(3.3, -10.8);
+  ctx.lineTo(-3.3, -10.8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_COLOR;
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+
+  // Main black-steel EMP bomb sphere
+  const orbGrad = ctx.createRadialGradient(-3.5, -3.0, 1.5, 0, 1.2, 11.4);
+  orbGrad.addColorStop(0, '#475569');
+  orbGrad.addColorStop(0.45, '#1e293b');
+  orbGrad.addColorStop(1, '#090e1c');
+  ctx.fillStyle = orbGrad;
+  ctx.beginPath();
+  ctx.arc(0, 1.2, 10.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bold yellow-and-black hazard stripe band clipped inside sphere
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 1.2, 10.4, 0, Math.PI * 2);
+  ctx.clip();
+
+  ctx.fillStyle = '#ffe600';
+  ctx.fillRect(-12, -2.6, 24, 7.6);
+  ctx.fillStyle = '#090e1c';
+  for (let x = -14; x <= 14; x += 6.2) {
+    drawPolygon(ctx, [
+      [x, -2.8],
+      [x + 3.0, -2.8],
+      [x + 0.4, 5.2],
+      [x - 2.6, 5.2],
+    ]);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Outer sphere border
+  ctx.strokeStyle = '#050811';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.arc(0, 1.2, 10.8, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Glowing central EMP lightning emblem disc
+  ctx.fillStyle = '#090e1c';
+  ctx.beginPath();
+  ctx.arc(0, 1.2, 5.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffe600';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Sharp lightning bolt inside core
+  drawPolygon(ctx, [
+    [1.0, -3.4],
+    [-2.8, 1.4],
+    [0.2, 1.4],
+    [-1.2, 5.8],
+    [3.0, 0.8],
+    [0.0, 0.8],
+  ]);
+  ctx.fillStyle = '#fffbeb';
+  ctx.fill();
+}
+
+/** 8. Chest: Ornate Golden Cyber Treasure Chest with dark armored straps & cyan gem clasp */
+function drawPickupChest(ctx: CanvasRenderingContext2D): void {
+  // Lower armored chest base
+  const baseGrad = ctx.createLinearGradient(-12, -1, 12, 11);
+  baseGrad.addColorStop(0, '#d97706');
+  baseGrad.addColorStop(0.5, '#92400e');
+  baseGrad.addColorStop(1, '#451a03');
+  roundRectPath(ctx, -12.6, -1.0, 25.2, 12.2, 2.4);
+  ctx.fillStyle = baseGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#451a03';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+
+  // Vaulted golden cyber chest lid
+  const lidGrad = ctx.createLinearGradient(0, -11.5, 0, 0.5);
+  lidGrad.addColorStop(0, '#fff7cc');
+  lidGrad.addColorStop(0.35, '#ffd54f');
+  lidGrad.addColorStop(0.75, '#f59e0b');
+  lidGrad.addColorStop(1, '#b45309');
+  ctx.beginPath();
+  ctx.moveTo(-13.0, -1.0);
+  ctx.lineTo(-11.4, -9.2);
+  ctx.quadraticCurveTo(0, -13.0, 11.4, -9.2);
+  ctx.lineTo(13.0, -1.0);
+  ctx.closePath();
+  ctx.fillStyle = lidGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#451a03';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+
+  // Gleaming lid highlight bar
+  drawSpecularArc(ctx, -8.2, -8.4, 8.2, -8.4, 0.92, 1.6);
+
+  // Dark gunmetal armored vertical reinforcing straps with rivets
+  for (const sx of [-8.8, 5.4]) {
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(sx, -10.2, 3.4, 21.0);
+    ctx.strokeStyle = '#050811';
+    ctx.lineWidth = 0.9;
+    ctx.strokeRect(sx, -10.2, 3.4, 21.0);
+
+    // Metallic strap highlights / rivets
+    drawRivet(ctx, sx + 1.7, -6.5, 0.85);
+    drawRivet(ctx, sx + 1.7, 7.2, 0.85);
+  }
+
+  // Thick horizontal gold seam lip between lid and base
+  ctx.fillStyle = '#ffd54f';
+  ctx.fillRect(-13.0, -2.0, 26.0, 2.6);
+  ctx.strokeStyle = '#451a03';
+  ctx.lineWidth = 0.9;
+  ctx.strokeRect(-13.0, -2.0, 26.0, 2.6);
+
+  // Ornate central lock plate + glowing faceted cyan gem clasp!
+  roundRectPath(ctx, -4.4, -4.8, 8.8, 8.8, 2.2);
+  ctx.fillStyle = '#0f172a';
+  ctx.fill();
+  ctx.strokeStyle = '#ffd54f';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Faceted cyan diamond gem in center of lock
+  drawPolygon(ctx, [
+    [0, -3.4],
+    [3.0, -0.4],
+    [0, 2.6],
+    [-3.0, -0.4],
+  ]);
+  ctx.fillStyle = '#00f0ff';
+  ctx.fill();
+
+  drawPolygon(ctx, [
+    [0, -3.4],
+    [1.6, -0.4],
+    [0, 0.4],
+    [-1.6, -0.4],
+  ]);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
 }

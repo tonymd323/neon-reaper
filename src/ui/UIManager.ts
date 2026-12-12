@@ -190,7 +190,9 @@ export class UIManager {
     weaponsRow: HTMLElement;
     passivesRow: HTMLElement;
     objectiveWrap: HTMLElement;
+    objectiveArrow: HTMLElement;
     objectiveTitle: HTMLElement;
+    objectiveReward: HTMLElement;
     objectiveTimer: HTMLElement;
     objectiveFill: HTMLElement;
     bossWrap: HTMLElement;
@@ -587,7 +589,7 @@ export class UIManager {
       <div class="mode-tier-panel">
         <div class="mode-switch">
           <button class="mode-btn ${mode === 'stage' ? 'active' : ''}" data-mode="stage">
-            🎯 随机闯关 5分钟
+            🎯 随机闯关 3分钟
           </button>
           <button class="mode-btn endless ${mode === 'endless' ? 'active' : ''}" data-mode="endless">
             ∞ 无尽冲榜
@@ -1674,10 +1676,16 @@ export class UIManager {
           <div class="hud-icon-row" id="hud-passives"></div>
         </div>
 
-        <div class="hud-objective" id="hud-objective" style="display:none;">
+        <div class="hud-objective" id="hud-objective" data-obj-type="capture_beacon" style="display:none;">
           <div class="hud-objective-head">
-            <span id="hud-obj-title">事件</span>
-            <span class="mono" id="hud-obj-timer">30s</span>
+            <div class="hud-objective-main">
+              <span class="hud-obj-arrow" id="hud-obj-arrow" style="display:none;">➤</span>
+              <span class="hud-obj-title" id="hud-obj-title">📡 前往信标占领</span>
+            </div>
+            <div class="hud-objective-meta">
+              <span class="hud-obj-reward" id="hud-obj-reward" style="display:none;">🎁 宝箱</span>
+              <span class="hud-obj-timer mono" id="hud-obj-timer">30s</span>
+            </div>
           </div>
           <div class="hud-objective-bar">
             <div class="hud-objective-fill" id="hud-obj-fill" style="width:0%;"></div>
@@ -1747,7 +1755,9 @@ export class UIManager {
       weaponsRow: q('hud-weapons'),
       passivesRow: q('hud-passives'),
       objectiveWrap: q('hud-objective'),
+      objectiveArrow: q('hud-obj-arrow'),
       objectiveTitle: q('hud-obj-title'),
+      objectiveReward: q('hud-obj-reward'),
       objectiveTimer: q('hud-obj-timer'),
       objectiveFill: q('hud-obj-fill'),
       bossWrap: q('hud-boss'),
@@ -1897,12 +1907,64 @@ export class UIManager {
         .join('');
     }
 
-    // Dynamic Objective banner
+    // Dynamic Objective banner (icon + action + live distance + directional arrow + reward preview)
     if (snap.activeObjective && !snap.activeObjective.completed && !snap.activeObjective.failed) {
       const obj = snap.activeObjective;
       r.objectiveWrap.style.display = 'flex';
-      r.objectiveTitle.textContent = `🎯 ${obj.title}`;
-      r.objectiveTimer.textContent = `${Math.ceil(obj.timeRemaining)}s`;
+      r.objectiveWrap.dataset.objType = obj.type;
+
+      const distMeters =
+        snap.objectiveDistance !== undefined && Number.isFinite(snap.objectiveDistance)
+          ? Math.max(0, Math.round(snap.objectiveDistance / 10))
+          : null;
+      const distSuffix = distMeters !== null ? ` · ${distMeters}m` : '';
+
+      let actionText = obj.title;
+      if (obj.type === 'capture_beacon') {
+        const isInside = distMeters !== null && distMeters <= Math.round(obj.radius / 10);
+        actionText = isInside
+          ? `📡 信标占领中 ${Math.round(Math.max(0, Math.min(1, obj.progress)) * 100)}%`
+          : `📡 前往信标占领${distSuffix}`;
+      } else if (obj.type === 'destroy_hive') {
+        const ratioMatch = obj.title.match(/\d+\s*\/\s*\d+/);
+        const countTag = ratioMatch ? ` ${ratioMatch[0].replace(/\s+/g, '')}` : '';
+        actionText = `💠 摧毁虫巢核心${countTag}${distSuffix}`;
+      } else if (obj.type === 'hunt_golden') {
+        actionText = `💰 追击黄金地精${distSuffix}`;
+      } else {
+        actionText = `🎯 ${obj.title}${distSuffix}`;
+      }
+
+      r.objectiveTitle.textContent = actionText;
+
+      if (snap.objectiveAngle !== undefined && Number.isFinite(snap.objectiveAngle)) {
+        r.objectiveArrow.style.display = 'inline-flex';
+        const deg = (snap.objectiveAngle * 180) / Math.PI;
+        r.objectiveArrow.style.transform = `rotate(${deg.toFixed(0)}deg)`;
+      } else {
+        r.objectiveArrow.style.display = 'none';
+      }
+
+      const rewardLabel =
+        snap.objectiveReward && snap.objectiveReward.trim().length > 0
+          ? snap.objectiveReward.trim()
+          : obj.rewardGold > 0
+            ? `🎁 +${formatNumber(obj.rewardGold)}金`
+            : '';
+      if (rewardLabel) {
+        r.objectiveReward.style.display = 'inline-flex';
+        r.objectiveReward.textContent =
+          rewardLabel.startsWith('🎁') || rewardLabel.startsWith('📦')
+            ? rewardLabel
+            : `🎁 ${rewardLabel}`;
+      } else {
+        r.objectiveReward.style.display = 'none';
+      }
+
+      const secsLeft = Math.max(0, Math.ceil(obj.timeRemaining));
+      r.objectiveTimer.textContent = `${secsLeft}s`;
+      r.objectiveTimer.classList.toggle('urgent', secsLeft <= 8);
+
       const prog =
         obj.maxHp && obj.hp !== undefined
           ? Math.max(0, Math.min(100, (1 - obj.hp / obj.maxHp) * 100))

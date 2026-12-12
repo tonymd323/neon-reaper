@@ -89,7 +89,7 @@ describe('Procedural Stage Generation', () => {
   });
 
   it('shifts biomes in endless mode, stacks mutators up to 4, and escalates multipliers', () => {
-    expect(ENDLESS_SHIFT_INTERVAL_SEC).toBe(90);
+    expect(ENDLESS_SHIFT_INTERVAL_SEC).toBe(75);
     let cfg = generateStageConfig({ seed: 'ENDLESS42', mode: 'endless', tier: 2 });
     expect(cfg.durationSec).toBe(0);
     expect(cfg.mutators.length).toBe(2);

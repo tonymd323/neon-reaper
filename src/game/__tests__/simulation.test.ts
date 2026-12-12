@@ -185,7 +185,7 @@ describe('Headless Combat Simulation', () => {
     expect(chestsHandled).toBeGreaterThanOrEqual(0);
   });
 
-  it('runs Endless Mode for 100+ simulated seconds verifying 90s biome shift, escalating waves, overdrive, and legendary procs', () => {
+  it('runs Endless Mode for 100+ simulated seconds verifying 75s biome shift, escalating waves, overdrive, and legendary procs', () => {
     const save = createDefaultSave();
     save.talents.vitality = 8;
     save.talents.might = 7;

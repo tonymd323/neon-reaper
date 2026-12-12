@@ -1393,35 +1393,133 @@ button:disabled {
   line-height: 1.2;
 }
 
-/* Dynamic Objective Banner */
+/* Dynamic Objective Banner (High-Contrast Gold/Cyan Waypoint Guidance) */
 .hud-objective {
   margin: 6px 10px 0;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: rgba(8, 16, 36, 0.82);
-  border: 1px solid rgba(255, 212, 59, 0.55);
-  box-shadow: 0 0 14px rgba(255, 212, 59, 0.2);
+  padding: 7px 10px 8px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, rgba(10, 20, 44, 0.92), rgba(14, 16, 36, 0.9));
+  border: 1.5px solid rgba(255, 212, 59, 0.78);
+  box-shadow:
+    0 0 18px rgba(255, 212, 59, 0.28),
+    0 0 8px rgba(0, 240, 255, 0.22),
+    inset 0 0 12px rgba(255, 212, 59, 0.1);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  animation: objectivePulse 1.6s ease-in-out infinite alternate;
+}
+.hud-objective[data-obj-type="capture_beacon"] {
+  border-color: rgba(0, 240, 255, 0.84);
+  box-shadow:
+    0 0 18px rgba(0, 240, 255, 0.34),
+    0 0 8px rgba(255, 212, 59, 0.22),
+    inset 0 0 12px rgba(0, 240, 255, 0.12);
+}
+.hud-objective[data-obj-type="destroy_hive"] {
+  border-color: rgba(255, 46, 122, 0.84);
+  box-shadow:
+    0 0 18px rgba(255, 46, 122, 0.34),
+    0 0 8px rgba(255, 212, 59, 0.22),
+    inset 0 0 12px rgba(255, 46, 122, 0.12);
 }
 .hud-objective-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
-  font-weight: 800;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 900;
+  color: #fff7cc;
+}
+.hud-objective[data-obj-type="capture_beacon"] .hud-objective-head {
+  color: #d6fbff;
+}
+.hud-objective-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hud-obj-arrow {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(255, 212, 59, 0.22);
+  border: 1px solid rgba(255, 212, 59, 0.85);
   color: var(--neon-gold);
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 0.08s linear;
+  text-shadow: 0 0 6px rgba(255, 212, 59, 0.8);
+}
+.hud-objective[data-obj-type="capture_beacon"] .hud-obj-arrow {
+  background: rgba(0, 240, 255, 0.2);
+  border-color: rgba(0, 240, 255, 0.88);
+  color: var(--neon-cyan);
+  text-shadow: 0 0 6px rgba(0, 240, 255, 0.8);
+}
+.hud-objective[data-obj-type="destroy_hive"] .hud-obj-arrow {
+  background: rgba(255, 46, 122, 0.22);
+  border-color: rgba(255, 46, 122, 0.88);
+  color: #ff6aa2;
+  text-shadow: 0 0 6px rgba(255, 46, 122, 0.8);
+}
+.hud-obj-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+}
+.hud-objective-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.hud-obj-reward {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #fff6c2;
+  background: linear-gradient(135deg, rgba(255, 184, 0, 0.28), rgba(255, 122, 41, 0.24));
+  border: 1px solid rgba(255, 212, 59, 0.65);
+  white-space: nowrap;
+}
+.hud-obj-timer {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--neon-gold);
+  background: rgba(4, 8, 20, 0.78);
+  border: 1px solid rgba(255, 212, 59, 0.42);
+}
+.hud-obj-timer.urgent {
+  color: #fff;
+  background: rgba(255, 23, 68, 0.72);
+  border-color: #ffea00;
+  animation: timerUrgent 0.45s ease-in-out infinite alternate;
 }
 .hud-objective-bar {
-  height: 5px;
+  height: 6px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.14);
   overflow: hidden;
 }
 .hud-objective-fill {
   height: 100%;
-  background: linear-gradient(90deg, var(--neon-gold), var(--neon-orange));
+  background: linear-gradient(90deg, var(--neon-cyan) 0%, var(--neon-gold) 65%, var(--neon-orange) 100%);
+  box-shadow: 0 0 10px rgba(255, 212, 59, 0.65);
   transition: width 0.12s linear;
 }
 
@@ -2561,5 +2659,25 @@ button:disabled {
   }
   100% {
     box-shadow: 0 0 30px rgba(255, 212, 59, 0.85), 0 0 16px rgba(255, 42, 72, 0.65);
+  }
+}
+
+@keyframes objectivePulse {
+  0% {
+    filter: brightness(0.96);
+    transform: translateY(0);
+  }
+  100% {
+    filter: brightness(1.1);
+    transform: translateY(-0.5px);
+  }
+}
+
+@keyframes timerUrgent {
+  0% {
+    transform: scale(1);
+  }
+  100% {
+    transform: scale(1.08);
   }
 }

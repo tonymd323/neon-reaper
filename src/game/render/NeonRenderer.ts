@@ -1,12 +1,13 @@
 import { BIOMES, CHARACTERS } from '../data/catalog';
 import { BiomeTiles } from './BiomeTiles';
 import { GlowSprites, type GlowColorKey } from './GlowSprites';
-import { SpriteAtlas, type AnimFrame, type EnemySpriteKey } from './SpriteAtlas';
+import { SpriteAtlas, type AnimFrame, type EnemySpriteKey, type PickupSpriteKey } from './SpriteAtlas';
 import type { VirtualJoystickState } from '../systems/InputController';
 import type {
   BiomeId,
   StageHazard,
   StageObjective,
+  WarpPortal,
 } from '../types';
 import type {
   BossTelegraph,
@@ -39,6 +40,7 @@ export interface RenderScene {
   biome: BiomeId;
   arenaRadius: number;
   hazards: StageHazard[];
+  warpPortals?: WarpPortal[];
   activeObjective: StageObjective | null;
   player: PlayerRuntime;
   enemies: EnemyEntity[];
@@ -174,14 +176,22 @@ export class NeonRenderer {
     this.drawArenaBoundary(ctx, scene.arenaRadius, pal.primary, pal.secondary, camX, camY, w, h, scene.time);
     this.drawHazards(ctx, scene.hazards, camX, camY, w, h, scene.time);
 
+    const objTarget = this.resolveObjectiveTarget(scene);
     if (scene.activeObjective && !scene.activeObjective.completed && !scene.activeObjective.failed) {
-      this.drawObjectiveGround(ctx, scene.activeObjective, scene.time);
+      this.drawObjectiveGround(ctx, scene.activeObjective, scene.enemies, scene.time);
+      if (objTarget) {
+        this.drawObjectiveGroundChevrons(ctx, scene.player, objTarget, scene.time);
+      }
+    }
+
+    if (scene.warpPortals && scene.warpPortals.length > 0) {
+      this.drawWarpPortals(ctx, scene.warpPortals, camX, camY, w, h, scene.time);
     }
 
     this.drawTelegraphs(ctx, scene.bossTelegraphs);
 
     // =========================================================================
-    // LAYER 2: Pickups (XP gems, gold, magnets, medkits, chests)
+    // LAYER 2: Pickups (Iconic illustrated XP crystals, coins, medkits, magnets, EMP nukes, chests)
     // =========================================================================
     this.drawPickups(ctx, scene.pickups, camX, camY, w, h, scene.time);
 
@@ -204,6 +214,11 @@ export class NeonRenderer {
     this.drawEnemies(ctx, scene.enemies, scene.player, camX, camY, w, h, scene.time);
     this.drawPlayer(ctx, scene.player, scene.time);
     this.drawDrones(ctx, scene.drones, scene.time, vfx);
+
+    // Diegetic Player-Orbiting Objective Compass Arrow (always crisp above combat clutter!)
+    if (objTarget && scene.activeObjective) {
+      this.drawObjectivePlayerCompass(ctx, scene.player, scene.activeObjective, objTarget, scene.time);
+    }
 
     // Enemy lethal projectiles & boss beams ALWAYS drawn ABOVE friendly VFX & entities!
     this.drawLaserBeams(ctx, scene.laserBeams, true, vfx);
@@ -587,6 +602,10 @@ export class NeonRenderer {
         this.drawVoidVortexHazard(ctx, hz, time);
       } else if (hz.type === 'overclock_ring') {
         this.drawOverclockAltarHazard(ctx, hz, time);
+      } else if (hz.type === 'plasma_mine') {
+        this.drawPlasmaMineHazard(ctx, hz, time);
+      } else if (hz.type === 'laser_gate') {
+        this.drawLaserGateHazard(ctx, hz, time);
       }
 
       ctx.restore();
@@ -1332,46 +1351,916 @@ export class NeonRenderer {
     }
   }
 
+  /**
+   * 7. PLASMA MINE: Dark metallic armored spider-mine with 4 prongs, glowing crimson LED,
+   * crisp dashed trigger radius ring; armed rapid-pulse countdown arc + fiery detonation flash!
+   */
+  private drawPlasmaMineHazard(
+    ctx: CanvasRenderingContext2D,
+    hz: StageHazard,
+    time: number,
+  ): void {
+    const r = hz.radius;
+    const isCooling = !hz.isActive && !hz.isTelegraphing && (hz.cooldownTimer ?? 0) > 0;
+
+    if (hz.isActive) {
+      // DETONATING: Crisp fiery plasma blast wave!
+      const pulse = 0.5 + 0.5 * Math.sin(time * 40);
+      this.glows.draw(ctx, 'orange', 0, 0, r * 1.4, 0.72, true);
+
+      const blastGrad = ctx.createRadialGradient(0, 0, r * 0.08, 0, 0, r);
+      blastGrad.addColorStop(0, 'rgba(255, 255, 235, 0.92)');
+      blastGrad.addColorStop(0.32, 'rgba(255, 213, 79, 0.72)');
+      blastGrad.addColorStop(0.68, 'rgba(255, 61, 0, 0.45)');
+      blastGrad.addColorStop(1, 'rgba(255, 23, 68, 0.08)');
+      ctx.fillStyle = blastGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp shockwave rim
+      ctx.strokeStyle = '#ffea00';
+      ctx.lineWidth = 4.0;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * (0.94 + pulse * 0.06), 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ff1744';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.64, 0, Math.PI * 2);
+      ctx.stroke();
+      return;
+    }
+
+    if (isCooling) {
+      // Spent/recharging scorched husk on floor
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.setLineDash([6, 8]);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      return;
+    }
+
+    const armed = hz.isTelegraphing;
+    const pulse = 0.5 + 0.5 * Math.sin(time * (armed ? 24 : 5.5) + hz.x * 0.05);
+
+    // 1. Trigger radius floor ring (dashed warning ring; rapid red-orange fill + countdown when armed)
+    if (armed) {
+      const armedDuration = Math.max(0.15, hz.telegraphDuration || 0.85);
+      const rem = hz.armedTimer !== undefined ? Math.max(0, hz.armedTimer) : armedDuration * 0.5;
+      const fillFrac = Math.max(0, Math.min(1, 1 - rem / armedDuration));
+
+      // Expanding danger zone tint
+      ctx.fillStyle = `rgba(255, 45, 32, ${0.14 + pulse * 0.16})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Shrinking lock-on detonation ring
+      ctx.strokeStyle = `rgba(255, 234, 0, ${0.55 + pulse * 0.4})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(14, r * (1 - fillFrac * 0.85)), 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Outer pulsing dashed red-orange border
+      ctx.strokeStyle = pulse > 0.5 ? '#ffea00' : '#ff3d00';
+      ctx.lineWidth = 2.8;
+      ctx.setLineDash([10, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Bold countdown progress arc around trigger perimeter
+      ctx.strokeStyle = '#ff1744';
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * fillFrac);
+      ctx.stroke();
+    } else {
+      // Idle armed-ready dashed trigger circle
+      ctx.fillStyle = 'rgba(255, 23, 68, 0.045)';
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(255, 72, 96, ${0.34 + pulse * 0.18})`;
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 4 subtle perimeter sensor ticks
+      ctx.strokeStyle = 'rgba(255, 138, 30, 0.55)';
+      ctx.lineWidth = 2.0;
+      for (let k = 0; k < 4; k++) {
+        const a = (k * Math.PI) / 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * (r - 5), Math.sin(a) * (r - 5));
+        ctx.lineTo(Math.cos(a) * (r + 3), Math.sin(a) * (r + 3));
+        ctx.stroke();
+      }
+    }
+
+    // 2. Armored 2.5D Spider-Mine Chassis at center
+    this.glows.draw(ctx, armed ? 'orange' : 'red', 0, 0, armed ? 36 : 24, armed ? 0.55 : 0.3, true);
+
+    // Contact shadow
+    ctx.fillStyle = 'rgba(2, 4, 12, 0.72)';
+    ctx.beginPath();
+    ctx.ellipse(2, 5, 17, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4 Articulated metallic spider prongs radiating diagonally
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2 + Math.PI / 4;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const px = -sin;
+      const py = cos;
+
+      ctx.beginPath();
+      ctx.moveTo(cos * 8 + px * 3.2, sin * 8 + py * 3.2);
+      ctx.lineTo(cos * 19 + px * 1.4, sin * 19 + py * 1.4);
+      ctx.lineTo(cos * 21, sin * 21);
+      ctx.lineTo(cos * 19 - px * 1.4, sin * 19 - py * 1.4);
+      ctx.lineTo(cos * 8 - px * 3.2, sin * 8 - py * 3.2);
+      ctx.closePath();
+      ctx.fillStyle = '#334155';
+      ctx.fill();
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Hazard claw tip LED
+      ctx.fillStyle = armed ? '#ffea00' : '#ff6d00';
+      ctx.beginPath();
+      ctx.arc(cos * 19.2, sin * 19.2, 2.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Octagonal dark gunmetal mine shell
+    const shellGrad = ctx.createRadialGradient(-3, -4, 1.5, 0, 0, 14);
+    shellGrad.addColorStop(0, '#475569');
+    shellGrad.addColorStop(0.55, '#1e293b');
+    shellGrad.addColorStop(1, '#090e1c');
+    this.tracePolygon(ctx, 8, 13.5, Math.PI / 8);
+    ctx.fillStyle = shellGrad;
+    ctx.fill();
+    ctx.strokeStyle = '#050811';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Inner beveled caution collar
+    ctx.strokeStyle = armed ? '#ffea00' : '#ff5252';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 8.6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Central dark lens bezel + glowing crimson/alert blinking LED core
+    ctx.fillStyle = '#050811';
+    ctx.beginPath();
+    ctx.arc(0, 0, 6.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = armed
+      ? pulse > 0.5
+        ? '#ffffff'
+        : '#ffea00'
+      : pulse > 0.4
+        ? '#ff1744'
+        : '#991b1b';
+    ctx.beginPath();
+    ctx.arc(0, 0, armed ? 4.8 + pulse * 1.1 : 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Specular glint on dome
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.beginPath();
+    ctx.arc(-1.4, -1.4, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  /**
+   * 8. LASER GATE: Two detailed 2.5D emitter pylons at opposite ends of `radius` along `angle`;
+   * pulsing dashed warning laser line + charging cores during telegraph; high-energy crimson-white
+   * barrier beam + muzzle sparks during active!
+   */
+  private drawLaserGateHazard(
+    ctx: CanvasRenderingContext2D,
+    hz: StageHazard,
+    time: number,
+  ): void {
+    const r = hz.radius;
+    const active = hz.isActive;
+    const telegraph = hz.isTelegraphing;
+    const pulse = 0.5 + 0.5 * Math.sin(time * (telegraph ? 22 : active ? 30 : 4));
+
+    ctx.save();
+    ctx.rotate(hz.angle);
+
+    const beamSpan = Math.max(10, r - 14);
+
+    // 1. Beam layer between the two emitter pylons
+    if (active) {
+      // High-energy crimson-white lethal laser barrier!
+      // Outer red plasma haze
+      ctx.strokeStyle = 'rgba(255, 23, 68, 0.36)';
+      ctx.lineWidth = 22 + pulse * 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-beamSpan, 0);
+      ctx.lineTo(beamSpan, 0);
+      ctx.stroke();
+
+      // Dark contrast edge for crisp readability
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 14;
+      ctx.stroke();
+
+      // Intense crimson beam body
+      ctx.strokeStyle = '#ff1744';
+      ctx.lineWidth = 10 + pulse * 2;
+      ctx.stroke();
+
+      // Hot orange-pink inner plasma
+      ctx.strokeStyle = '#ff7096';
+      ctx.lineWidth = 5.4;
+      ctx.stroke();
+
+      // Razor white-hot core
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Crackling electric wave running along the beam
+      ctx.strokeStyle = 'rgba(255, 234, 0, 0.8)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      const segs = 12;
+      for (let s = 0; s <= segs; s++) {
+        const t = s / segs;
+        const bx = -beamSpan + t * beamSpan * 2;
+        const by =
+          s === 0 || s === segs
+            ? 0
+            : Math.sin(time * 48 + s * 2.1 + hz.x) * 4.5;
+        if (s === 0) ctx.moveTo(bx, by);
+        else ctx.lineTo(bx, by);
+      }
+      ctx.stroke();
+    } else if (telegraph) {
+      // Pulsing dashed warning laser sightline!
+      ctx.fillStyle = `rgba(255, 23, 68, ${0.1 + pulse * 0.14})`;
+      ctx.fillRect(-beamSpan, -7, beamSpan * 2, 14);
+
+      ctx.strokeStyle = pulse > 0.5 ? '#ffea00' : '#ff3d00';
+      ctx.lineWidth = 2.8;
+      ctx.setLineDash([12, 8]);
+      ctx.lineDashOffset = -time * 75;
+      ctx.beginPath();
+      ctx.moveTo(-beamSpan, 0);
+      ctx.lineTo(beamSpan, 0);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Thin white sightline center
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.4 + pulse * 0.45})`;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(-beamSpan, 0);
+      ctx.lineTo(beamSpan, 0);
+      ctx.stroke();
+    } else {
+      // Dormant faint guide track so players read gate placement before it fires
+      ctx.strokeStyle = 'rgba(255, 64, 108, 0.18)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 11]);
+      ctx.beginPath();
+      ctx.moveTo(-beamSpan, 0);
+      ctx.lineTo(beamSpan, 0);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 2. Two detailed 2.5D Emitter Pylons at (-r, 0) and (+r, 0)
+    for (const side of [-1, 1]) {
+      const px = side * r;
+      const inward = -side; // points toward gate center
+
+      ctx.save();
+      ctx.translate(px, 0);
+
+      // Pylon glow
+      if (active || telegraph) {
+        this.glows.draw(
+          ctx,
+          active ? 'red' : 'orange',
+          0,
+          0,
+          active ? 34 : 26,
+          active ? 0.65 : 0.42 + pulse * 0.18,
+          true,
+        );
+      }
+
+      // Ground drop shadow
+      ctx.fillStyle = 'rgba(2, 4, 12, 0.72)';
+      ctx.beginPath();
+      ctx.ellipse(2, 4, 15, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Armored octagonal pylon base plinth
+      this.tracePolygon(ctx, 8, 13.5, Math.PI / 8);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      // Emitter barrel housing pointing inward toward the opposing pylon
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.rect(inward > 0 ? 0 : -15, -6, 15, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      // Glowing muzzle aperture rings
+      ctx.fillStyle = active ? '#ffffff' : telegraph ? '#ffea00' : '#475569';
+      ctx.fillRect(inward > 0 ? 11 : -14, -4.2, 3, 8.4);
+
+      // Raised beveled upper pylon cap
+      const capGrad = ctx.createLinearGradient(-10, -10, 10, 10);
+      capGrad.addColorStop(0, '#475c82');
+      capGrad.addColorStop(0.55, '#1e293b');
+      capGrad.addColorStop(1, '#0b1121');
+      this.tracePolygon(ctx, 6, 10.2, 0);
+      ctx.fillStyle = capGrad;
+      ctx.fill();
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // Charging / firing core crystal on pylon crown
+      ctx.fillStyle = active
+        ? '#ff1744'
+        : telegraph
+          ? pulse > 0.5
+            ? '#ffea00'
+            : '#ff6d00'
+          : '#64748b';
+      ctx.beginPath();
+      ctx.arc(0, 0, active ? 5.2 : 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = active || telegraph ? '#ffffff' : '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Muzzle sparks on active laser gate
+      if (active) {
+        const mx = inward * 14;
+        for (let k = 0; k < 4; k++) {
+          const sa = (k - 1.5) * 0.65 + Math.sin(time * 36 + k * 2 + side) * 0.25;
+          const sl = 6 + ((time * 55 + k * 7) % 10);
+          ctx.strokeStyle = k % 2 === 0 ? '#ffea00' : '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(mx, 0);
+          ctx.lineTo(mx + Math.cos(sa) * inward * sl, Math.sin(sa) * sl);
+          ctx.stroke();
+        }
+      }
+
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * MID-RANGE WARP AMBUSH PORTALS: Swirling crimson-magenta dimensional rift vortex
+   * with spinning geometric runes, contracting countdown ring & crisp '⚠' burst warning!
+   */
+  private drawWarpPortals(
+    ctx: CanvasRenderingContext2D,
+    portals: WarpPortal[],
+    camX: number,
+    camY: number,
+    w: number,
+    h: number,
+    time: number,
+  ): void {
+    const padX = w * 0.6 + 140;
+    const padY = h * 0.6 + 140;
+
+    for (let i = 0; i < portals.length; i++) {
+      const wp = portals[i];
+      if (Math.abs(wp.x - camX) > padX || Math.abs(wp.y - camY) > padY) continue;
+
+      const r = Math.max(24, wp.radius);
+      const maxT = Math.max(0.05, wp.maxTimer);
+      const progress = Math.max(0, Math.min(1, 1 - wp.timer / maxT)); // 0 -> 1 at burst
+      const pulse = 0.5 + 0.5 * Math.sin(time * (10 + progress * 16) + i);
+
+      ctx.save();
+      ctx.translate(wp.x, wp.y);
+
+      // 1. Vibrant crimson-magenta dimensional rift glow
+      this.glows.draw(ctx, 'magenta', 0, 0, r * (1.55 + progress * 0.35), 0.36 + progress * 0.25, true);
+      this.glows.draw(ctx, 'red', 0, 0, r * 1.1, 0.28 + pulse * 0.16, true);
+
+      // 2. Dark rift abyss base
+      const riftGrad = ctx.createRadialGradient(0, 0, r * 0.08, 0, 0, r);
+      riftGrad.addColorStop(0, 'rgba(6, 2, 14, 0.96)');
+      riftGrad.addColorStop(0.45, 'rgba(136, 19, 55, 0.52)');
+      riftGrad.addColorStop(0.82, 'rgba(255, 23, 68, 0.24)');
+      riftGrad.addColorStop(1, 'rgba(217, 70, 239, 0)');
+      ctx.fillStyle = riftGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 3. Swirling crimson-magenta vortex spiral arms
+      ctx.save();
+      ctx.rotate(time * (3.2 + progress * 3.0) + i);
+      for (let arm = 0; arm < 4; arm++) {
+        const baseA = (arm * Math.PI) / 2;
+        ctx.strokeStyle = arm % 2 === 0 ? '#ff1744' : '#e879f9';
+        ctx.lineWidth = arm % 2 === 0 ? 3.0 : 2.2;
+        ctx.globalAlpha = 0.72 + progress * 0.25;
+        ctx.beginPath();
+        for (let s = 0; s <= 12; s++) {
+          const t = s / 12;
+          const a = baseA + t * 2.5;
+          const rad = r * (0.94 - t * 0.78);
+          const vx = Math.cos(a) * rad;
+          const vy = Math.sin(a) * rad;
+          if (s === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+      ctx.globalAlpha = 1;
+
+      // 4. Counter-rotating geometric rune polygons around portal rim
+      ctx.save();
+      ctx.rotate(-time * 1.8 - i);
+      ctx.strokeStyle = 'rgba(255, 82, 168, 0.78)';
+      ctx.lineWidth = 1.8;
+      this.tracePolygon(ctx, 6, r * 0.88, 0);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.rotate(time * 2.4 + i);
+      ctx.strokeStyle = 'rgba(255, 213, 79, 0.55)';
+      ctx.lineWidth = 1.5;
+      this.tracePolygon(ctx, 3, r * 0.68, 0);
+      ctx.stroke();
+      this.tracePolygon(ctx, 3, r * 0.68, Math.PI);
+      ctx.stroke();
+      ctx.restore();
+
+      // 5. Contracting countdown ring showing exact burst timing
+      const contractR = Math.max(8, r * (1.28 - progress * 1.05));
+      ctx.strokeStyle = progress > 0.7 ? '#ffea00' : '#ff2e7a';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, contractR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Outer circular countdown progress arc
+      ctx.strokeStyle = '#ff1744';
+      ctx.lineWidth = 3.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+      ctx.stroke();
+
+      // 6. Crisp '⚠' center flash right before enemies burst out!
+      if (progress >= 0.55 || wp.timer <= 0.65) {
+        const warnAlpha = 0.6 + pulse * 0.4;
+        ctx.save();
+        ctx.globalAlpha = warnAlpha;
+        // Dark badge backdrop for razor readability
+        ctx.fillStyle = 'rgba(5, 8, 17, 0.85)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 14 + pulse * 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffea00';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        ctx.font = '900 17px "Inter", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = pulse > 0.45 ? '#ffea00' : '#ffffff';
+        ctx.fillText('⚠', 0, 1);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  private resolveObjectiveTarget(
+    scene: RenderScene,
+  ): {
+    x: number;
+    y: number;
+    icon: string;
+    label: string;
+    color: string;
+  } | null {
+    const obj = scene.activeObjective;
+    if (!obj || obj.completed || obj.failed) return null;
+
+    if (obj.type === 'capture_beacon') {
+      return {
+        x: obj.x,
+        y: obj.y,
+        icon: '📡',
+        label: '占领信标',
+        color: '#00f0ff',
+      };
+    }
+
+    // Track nearest living objective enemy for destroy_hive / hunt_golden
+    const wantType = obj.type === 'destroy_hive' ? 'destroy_hive' : 'hunt_golden';
+    let bestX = obj.x;
+    let bestY = obj.y;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < scene.enemies.length; i++) {
+      const e = scene.enemies[i];
+      if (!e.alive || !e.isObjectiveTarget) continue;
+      if (e.objectiveType && e.objectiveType !== wantType) continue;
+      const dSq = (e.x - scene.player.x) ** 2 + (e.y - scene.player.y) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestX = e.x;
+        bestY = e.y;
+      }
+    }
+
+    if (obj.type === 'destroy_hive') {
+      return {
+        x: bestX,
+        y: bestY,
+        icon: '💠',
+        label: '摧毁虫巢',
+        color: '#ff2e7a',
+      };
+    }
+
+    return {
+      x: bestX,
+      y: bestY,
+      icon: '💰',
+      label: '追击金怪',
+      color: '#ffd54f',
+    };
+  }
+
   private drawObjectiveGround(
     ctx: CanvasRenderingContext2D,
     obj: StageObjective,
+    enemies: EnemyEntity[],
     time: number,
   ): void {
-    ctx.save();
-    ctx.translate(obj.x, obj.y);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 5.5);
+
     if (obj.type === 'capture_beacon') {
-      this.glows.draw(ctx, 'cyan', 0, 0, obj.radius * 1.25, 0.28, true);
-      ctx.fillStyle = 'rgba(0, 240, 255, 0.1)';
+      ctx.save();
+      ctx.translate(obj.x, obj.y);
+
+      // Ambient cyan-gold beacon glow
+      this.glows.draw(ctx, 'cyan', 0, 0, obj.radius * 1.38, 0.3 + pulse * 0.08, true);
+
+      // Translucent capture pad fill
+      const padGrad = ctx.createRadialGradient(0, 0, obj.radius * 0.1, 0, 0, obj.radius);
+      padGrad.addColorStop(0, 'rgba(0, 240, 255, 0.22)');
+      padGrad.addColorStop(0.75, 'rgba(0, 240, 255, 0.08)');
+      padGrad.addColorStop(1, 'rgba(0, 240, 255, 0.16)');
+      ctx.fillStyle = padGrad;
       ctx.beginPath();
       ctx.arc(0, 0, obj.radius, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = 'rgba(0, 240, 255, 0.45)';
-      ctx.lineWidth = 3;
+      // 2 Expanding pulsing radar rings rippling outward
+      for (let rIdx = 0; rIdx < 2; rIdx++) {
+        const wave = (time * 0.65 + rIdx * 0.5) % 1;
+        const wr = obj.radius * (0.2 + wave * 0.8);
+        ctx.strokeStyle = `rgba(0, 240, 255, ${(1 - wave) * 0.55})`;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.arc(0, 0, wr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Crisp segmented capture circle perimeter
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 5.0;
       ctx.beginPath();
       ctx.arc(0, 0, obj.radius, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Progress arc
-      ctx.strokeStyle = '#ffd54f';
-      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(0, 240, 255, 0.82)';
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([18, 8]);
+      ctx.lineDashOffset = -time * 28;
       ctx.beginPath();
-      ctx.arc(
-        0,
-        0,
-        obj.radius + 5,
-        -Math.PI / 2,
-        -Math.PI / 2 + Math.PI * 2 * Math.max(0, Math.min(1, obj.progress)),
-      );
+      ctx.arc(0, 0, obj.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Bold golden capture progress arc
+      const prog = Math.max(0, Math.min(1, obj.progress));
+      if (prog > 0.005) {
+        ctx.strokeStyle = '#050811';
+        ctx.lineWidth = 9;
+        ctx.beginPath();
+        ctx.arc(0, 0, obj.radius + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffd54f';
+        ctx.lineWidth = 5.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(0, 0, obj.radius + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
+        ctx.stroke();
+      }
+
+      // Vertical translucent beacon light pillar so zone is visible from afar
+      const pillarGrad = ctx.createLinearGradient(0, -96, 0, 0);
+      pillarGrad.addColorStop(0, 'rgba(0, 240, 255, 0)');
+      pillarGrad.addColorStop(1, `rgba(0, 240, 255, ${0.22 + pulse * 0.1})`);
+      ctx.fillStyle = pillarGrad;
+      ctx.fillRect(-16, -96, 32, 96);
+
+      // Center holographic beacon emitter diamond
+      ctx.save();
+      ctx.rotate(time * 2.0);
+      ctx.fillStyle = '#00f0ff';
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 2.4;
+      ctx.fillRect(-10, -10, 20, 20);
+      ctx.strokeRect(-10, -10, 20, 20);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-4, -4, 8, 8);
+      ctx.restore();
+
+      // Clear diegetic capture percentage label
+      ctx.font = '900 12px "Inter", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const labelTxt = prog > 0 ? `📡 占领 ${Math.round(prog * 100)}%` : '📡 站入占领';
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 4;
+      ctx.strokeText(labelTxt, 0, -obj.radius - 14);
+      ctx.fillStyle = prog > 0 ? '#ffd54f' : '#a5f3fc';
+      ctx.fillText(labelTxt, 0, -obj.radius - 14);
+
+      ctx.restore();
+      return;
+    }
+
+    // For destroy_hive / hunt_golden: draw crisp pulsing target reticles around objective targets!
+    const reticleColor = obj.type === 'hunt_golden' ? '#ffd54f' : '#ff2e7a';
+    let drewAny = false;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e.alive || !e.isObjectiveTarget) continue;
+      drewAny = true;
+      this.drawObjectiveTargetReticle(ctx, e.x, e.y, e.radius + 16, reticleColor, time);
+    }
+
+    if (!drewAny) {
+      this.drawObjectiveTargetReticle(ctx, obj.x, obj.y, Math.max(36, obj.radius), reticleColor, time);
+    }
+  }
+
+  private drawObjectiveTargetReticle(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    rad: number,
+    color: string,
+    time: number,
+  ): void {
+    const pulse = 0.5 + 0.5 * Math.sin(time * 8);
+    const r = rad + pulse * 5;
+
+    ctx.save();
+    ctx.translate(x, y);
+
+    this.glows.draw(
+      ctx,
+      color === '#ffd54f' ? 'gold' : 'magenta',
+      0,
+      0,
+      r * 1.45,
+      0.26 + pulse * 0.1,
+      true,
+    );
+
+    // Outer dashed lock-on circle
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.65 + pulse * 0.3;
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 4 Rotating tactical target corner brackets
+    ctx.rotate(time * 1.2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3.2;
+    ctx.globalAlpha = 0.92;
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 5, a - 0.24, a + 0.24);
       ctx.stroke();
 
-      // Center beacon diamond
-      ctx.fillStyle = '#00f0ff';
-      ctx.rotate(time * 1.8);
-      ctx.fillRect(-8, -8, 16, 16);
-    } else if (obj.type === 'destroy_hive') {
-      this.glows.draw(ctx, 'magenta', 0, 0, obj.radius * 2.0, 0.34, true);
+      // Inward tick mark
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (r + 9), Math.sin(a) * (r + 9));
+      ctx.lineTo(Math.cos(a) * (r - 2), Math.sin(a) * (r - 2));
+      ctx.stroke();
     }
+
+    ctx.restore();
+  }
+
+  /**
+   * 3 subtle animated ground guide chevrons flowing from player toward the active objective!
+   */
+  private drawObjectiveGroundChevrons(
+    ctx: CanvasRenderingContext2D,
+    player: PlayerRuntime,
+    target: { x: number; y: number; color: string },
+    time: number,
+  ): void {
+    const dx = target.x - player.x;
+    const dy = target.y - player.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 115) return;
+
+    const angle = Math.atan2(dy, dx);
+    const flow = (time * 1.65) % 1;
+
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.rotate(angle);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let i = 0; i < 3; i++) {
+      const phase = (i + flow) / 3;
+      const offset = 88 + phase * 105;
+      if (offset > dist - 42) continue;
+
+      const alpha = Math.sin(phase * Math.PI) * 0.42;
+      ctx.globalAlpha = alpha;
+
+      ctx.strokeStyle = '#050811';
+      ctx.lineWidth = 5.2;
+      ctx.beginPath();
+      ctx.moveTo(offset - 7, -9);
+      ctx.lineTo(offset + 5, 0);
+      ctx.lineTo(offset - 7, 9);
+      ctx.stroke();
+
+      ctx.strokeStyle = target.color;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Diegetic Player-Orbiting Holographic Compass Arrow (radius = 66px)
+   * with crisp icon + live distance in meters so players always know where to run!
+   */
+  private drawObjectivePlayerCompass(
+    ctx: CanvasRenderingContext2D,
+    player: PlayerRuntime,
+    obj: StageObjective,
+    target: { x: number; y: number; icon: string; color: string },
+    time: number,
+  ): void {
+    const dx = target.x - player.x;
+    const dy = target.y - player.y;
+    const dist = Math.hypot(dx, dy);
+    const hideRadius = obj.type === 'capture_beacon' ? Math.max(60, obj.radius * 0.85) : 92;
+    if (dist <= hideRadius) return;
+
+    const angle = Math.atan2(dy, dx);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 7.5);
+    const orbitR = 66;
+    const ax = player.x + Math.cos(angle) * orbitR;
+    const ay = player.y + Math.sin(angle) * orbitR;
+    const meters = Math.max(1, Math.round(dist / 10));
+
+    ctx.save();
+
+    // Subtle partial holographic compass arc flanking the player
+    ctx.strokeStyle = target.color;
+    ctx.globalAlpha = 0.34 + pulse * 0.2;
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, orbitR - 8, angle - 0.55, angle + 0.55);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Glowing triangular chevron arrow orbiting at radius = 66px
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(angle);
+
+    this.glows.draw(
+      ctx,
+      target.color === '#00f0ff' ? 'cyan' : target.color === '#ff2e7a' ? 'magenta' : 'gold',
+      0,
+      0,
+      24 + pulse * 4,
+      0.48,
+      true,
+    );
+
+    ctx.beginPath();
+    ctx.moveTo(14, 0);
+    ctx.lineTo(-9, -10);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-9, 10);
+    ctx.closePath();
+
+    ctx.fillStyle = target.color;
+    ctx.fill();
+    ctx.strokeStyle = '#050811';
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+
+    // Crisp inner golden-white directional core
+    ctx.beginPath();
+    ctx.moveTo(8, 0);
+    ctx.lineTo(-4, -4.5);
+    ctx.lineTo(-1.5, 0);
+    ctx.lineTo(-4, 4.5);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.restore();
+
+    // Compact upright distance + icon pill badge just outside the arrow
+    const badgeR = orbitR + 24;
+    const bx = player.x + Math.cos(angle) * badgeR;
+    const by = player.y + Math.sin(angle) * badgeR;
+    const text = `${target.icon} ${meters}m`;
+
+    ctx.font = '900 11px "JetBrains Mono", "Inter", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(text).width;
+    const pw = tw + 12;
+    const ph = 18;
+
+    this.traceRoundedRect(ctx, bx - pw * 0.5, by - ph * 0.5, pw, ph, 9);
+    ctx.fillStyle = 'rgba(5, 8, 17, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = target.color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, bx, by + 0.5);
+
     ctx.restore();
   }
 
@@ -1418,89 +2307,168 @@ export class NeonRenderer {
     h: number,
     time: number,
   ): void {
-    const padX = w * 0.58 + 50;
-    const padY = h * 0.58 + 50;
+    const padX = w * 0.58 + 70;
+    const padY = h * 0.58 + 70;
 
     for (let i = 0; i < pickups.length; i++) {
       const p = pickups[i];
       if (!p.active) continue;
       if (Math.abs(p.x - camX) > padX || Math.abs(p.y - camY) > padY) continue;
 
-      const bob = Math.sin(time * 5 + p.x * 0.05) * 2.2;
+      const seed = (i * 1.37 + p.value * 0.23) % 6.283;
+      const bob = Math.sin(time * 4 + seed) * 2.5;
       const px = p.x;
       const py = p.y + bob;
 
-      if (p.type === 'xp_small' || p.type === 'xp_med' || p.type === 'xp_large') {
-        const key: GlowColorKey =
-          p.type === 'xp_large' ? 'gold' : p.type === 'xp_med' ? 'green' : 'cyan';
-        const r = p.type === 'xp_large' ? 7 : p.type === 'xp_med' ? 5.5 : 4.2;
-        this.glows.draw(ctx, key, px, py, r * 2.0, 0.45);
-        ctx.fillStyle =
-          p.type === 'xp_large' ? '#ffd54f' : p.type === 'xp_med' ? '#34d399' : '#00f0ff';
-        ctx.strokeStyle = '#050811';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.moveTo(px, py - r);
-        ctx.lineTo(px + r * 0.78, py);
-        ctx.lineTo(px, py + r);
-        ctx.lineTo(px - r * 0.78, py);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      } else if (p.type === 'gold') {
-        this.glows.draw(ctx, 'gold', px, py, 14, 0.55);
-        ctx.fillStyle = '#ffd54f';
-        ctx.strokeStyle = '#050811';
-        ctx.lineWidth = 1.6;
-        ctx.fillRect(px - 5, py - 5, 10, 10);
-        ctx.strokeRect(px - 5, py - 5, 10, 10);
-      } else if (p.type === 'medkit') {
-        this.glows.draw(ctx, 'green', px, py, 18, 0.6);
-        ctx.fillStyle = '#050811';
-        ctx.fillRect(px - 4.5, py - 9.5, 9, 19);
-        ctx.fillRect(px - 9.5, py - 4.5, 19, 9);
-        ctx.fillStyle = '#2cff88';
-        ctx.fillRect(px - 3, py - 8, 6, 16);
-        ctx.fillRect(px - 8, py - 3, 16, 6);
-      } else if (p.type === 'magnet') {
-        this.glows.draw(ctx, 'cyan', px, py, 20, 0.65);
-        ctx.strokeStyle = '#00f0ff';
-        ctx.lineWidth = 3.5;
-        ctx.beginPath();
-        ctx.arc(px, py, 8, Math.PI, 0);
-        ctx.stroke();
-        ctx.fillStyle = '#ff2e7a';
-        ctx.fillRect(px - 9.5, py, 3.5, 6);
-        ctx.fillRect(px + 6, py, 3.5, 6);
-      } else if (p.type === 'nuke') {
-        this.glows.draw(ctx, 'orange', px, py, 22, 0.65);
-        ctx.fillStyle = '#ff6d00';
-        ctx.strokeStyle = '#ffea00';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(px, py, 9, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      } else if (p.type === 'chest') {
-        ctx.save();
-        const beamGrad = ctx.createLinearGradient(px, py - 120, px, py);
-        beamGrad.addColorStop(0, 'rgba(255, 213, 79, 0)');
-        beamGrad.addColorStop(1, 'rgba(255, 213, 79, 0.34)');
-        ctx.fillStyle = beamGrad;
-        ctx.fillRect(px - 13, py - 120, 26, 120);
-        ctx.restore();
+      // Resolve iconic sprite key, visual size, glow & beacon metadata
+      let spriteKey: PickupSpriteKey;
+      let drawSize: number;
+      let glowKey: GlowColorKey;
+      let glowRadius: number;
+      let glowAlpha: number;
+      let beaconColor: string | null = null;
+      let pillarColorRgb: string | null = null;
+      let pillarHeight = 0;
 
-        this.glows.draw(ctx, 'gold', px, py, 28, 0.72);
-        ctx.fillStyle = '#f59e0b';
+      if (p.type === 'xp_small' || p.type === 'xp_med' || p.type === 'xp_large') {
+        if (p.type === 'xp_large' || p.value >= 25) {
+          spriteKey = 'xp_large';
+          drawSize = 26;
+          glowKey = 'purple';
+          glowRadius = 20;
+          glowAlpha = 0.5;
+        } else if (p.type === 'xp_med' || p.value >= 10) {
+          spriteKey = 'xp_mid';
+          drawSize = 21;
+          glowKey = 'green';
+          glowRadius = 15;
+          glowAlpha = 0.44;
+        } else {
+          spriteKey = 'xp_small';
+          drawSize = 17;
+          glowKey = 'cyan';
+          glowRadius = 12;
+          glowAlpha = 0.38;
+        }
+      } else if (p.type === 'gold') {
+        spriteKey = 'gold';
+        drawSize = 21;
+        glowKey = 'gold';
+        glowRadius = 16;
+        glowAlpha = 0.5;
+      } else if (p.type === 'medkit') {
+        spriteKey = 'medkit';
+        drawSize = 28;
+        glowKey = 'green';
+        glowRadius = 22;
+        glowAlpha = 0.58;
+        beaconColor = '#2cff88';
+      } else if (p.type === 'magnet') {
+        spriteKey = 'magnet';
+        drawSize = 29;
+        glowKey = 'cyan';
+        glowRadius = 24;
+        glowAlpha = 0.62;
+        beaconColor = '#00f0ff';
+        pillarColorRgb = '0, 240, 255';
+        pillarHeight = 86;
+      } else if (p.type === 'nuke') {
+        spriteKey = 'emp_nuke';
+        drawSize = 30;
+        glowKey = 'orange';
+        glowRadius = 25;
+        glowAlpha = 0.65;
+        beaconColor = '#ffea00';
+        pillarColorRgb = '255, 196, 0';
+        pillarHeight = 94;
+      } else {
+        // chest
+        spriteKey = 'chest';
+        drawSize = 35;
+        glowKey = 'gold';
+        glowRadius = 32;
+        glowAlpha = 0.72;
+        beaconColor = '#ffd54f';
+        pillarColorRgb = '255, 213, 79';
+        pillarHeight = 132;
+      }
+
+      const groundY = p.y + drawSize * 0.36;
+
+      // 1. Sleek vertical translucent light pillar for ultra-high-value drops (chest / magnet / emp_nuke)
+      if (pillarColorRgb && pillarHeight > 0) {
+        const pPulse = 0.5 + 0.5 * Math.sin(time * 5.2 + seed);
+        const pillarW = spriteKey === 'chest' ? 28 : 20;
+        ctx.save();
+        const beamGrad = ctx.createLinearGradient(px, groundY - pillarHeight, px, groundY);
+        beamGrad.addColorStop(0, `rgba(${pillarColorRgb}, 0)`);
+        beamGrad.addColorStop(0.65, `rgba(${pillarColorRgb}, ${0.12 + pPulse * 0.08})`);
+        beamGrad.addColorStop(1, `rgba(${pillarColorRgb}, ${0.34 + pPulse * 0.14})`);
+        ctx.fillStyle = beamGrad;
+        ctx.fillRect(px - pillarW * 0.5, groundY - pillarHeight, pillarW, pillarHeight);
+
+        // Crisp slender inner beam core
+        const coreGrad = ctx.createLinearGradient(px, groundY - pillarHeight * 0.85, px, groundY);
+        coreGrad.addColorStop(0, `rgba(255, 255, 255, 0)`);
+        coreGrad.addColorStop(1, `rgba(255, 255, 255, ${0.28 + pPulse * 0.16})`);
+        ctx.fillStyle = coreGrad;
+        ctx.fillRect(px - 2.2, groundY - pillarHeight * 0.85, 4.4, pillarHeight * 0.85);
+        ctx.restore();
+      }
+
+      // 2. Pulsing colored ground beacon ring for high-value drops (chest, magnet, emp_nuke, medkit)
+      if (beaconColor) {
+        const ringWave = (time * 1.45 + seed * 0.16) % 1;
+        const baseR = drawSize * 0.52;
+        const ringR = baseR + ringWave * 14;
+        ctx.save();
+        ctx.strokeStyle = beaconColor;
+        ctx.globalAlpha = (1 - ringWave) * 0.78;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.ellipse(px, groundY, ringR, ringR * 0.48, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Crisp inner resting locator ring
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(px, groundY, baseR, baseR * 0.46, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 3. Crisp dark ground contact shadow (shrinks slightly as pickup bobs upward)
+      const shadowScale = 1 - bob * 0.03;
+      ctx.fillStyle = 'rgba(3, 6, 16, 0.58)';
+      ctx.beginPath();
+      ctx.ellipse(
+        px,
+        groundY,
+        drawSize * 0.34 * shadowScale,
+        drawSize * 0.15 * shadowScale,
+        0,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fill();
+
+      // 4. Soft colored aura halo
+      this.glows.draw(ctx, glowKey, px, py, glowRadius, glowAlpha);
+
+      // 5. Crisp supersampled iconic pickup sprite (with safe headless fallback)
+      const sprite = this.sprites.getPickupSprite(spriteKey);
+      if (sprite) {
+        ctx.drawImage(sprite, px - drawSize * 0.5, py - drawSize * 0.5, drawSize, drawSize);
+      } else {
+        // Headless fallback
+        ctx.fillStyle = beaconColor ?? (glowKey === 'gold' ? '#ffd54f' : glowKey === 'green' ? '#2dff92' : '#00f0ff');
         ctx.strokeStyle = '#050811';
-        ctx.lineWidth = 2.4;
-        ctx.fillRect(px - 12, py - 9, 24, 18);
-        ctx.strokeRect(px - 12, py - 9, 24, 18);
-        ctx.strokeStyle = '#fffbeb';
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(px - 10, py - 7, 20, 14);
-        ctx.fillStyle = '#ff2e7a';
-        ctx.fillRect(px - 3, py - 4, 6, 8);
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(px, py, drawSize * 0.34, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
     }
   }
@@ -2494,19 +3462,25 @@ export class NeonRenderer {
     w: number,
     h: number,
   ): void {
-    const targets: Array<{ x: number; y: number; color: string; label: string }> = [];
-    if (
-      scene.activeObjective &&
-      !scene.activeObjective.completed &&
-      !scene.activeObjective.failed
-    ) {
+    const targets: Array<{
+      x: number;
+      y: number;
+      color: string;
+      icon: string;
+      prominent: boolean;
+    }> = [];
+
+    const objTarget = this.resolveObjectiveTarget(scene);
+    if (objTarget) {
       targets.push({
-        x: scene.activeObjective.x,
-        y: scene.activeObjective.y,
-        color: '#ffd54f',
-        label: '事件',
+        x: objTarget.x,
+        y: objTarget.y,
+        color: objTarget.color,
+        icon: objTarget.icon,
+        prominent: true,
       });
     }
+
     for (let i = 0; i < scene.enemies.length; i++) {
       const e = scene.enemies[i];
       if (e.alive && (e.isBoss || e.isElite)) {
@@ -2514,37 +3488,120 @@ export class NeonRenderer {
           x: e.x,
           y: e.y,
           color: e.isBoss ? '#ff1744' : '#ffea00',
-          label: e.isBoss ? 'BOSS' : '精英',
+          icon: e.isBoss ? '☠' : '★',
+          prominent: e.isBoss,
         });
       }
     }
 
-    const margin = 34;
+    const padX = 48;
+    const topPad = 104;
+    const botPad = 56;
+    const pulse = 0.5 + 0.5 * Math.sin(scene.time * 7.5);
+
     for (const t of targets) {
       const sx = w * 0.5 + (t.x - camX);
       const sy = h * 0.5 + (t.y - camY);
-      if (sx >= margin && sx <= w - margin && sy >= margin + 60 && sy <= h - margin) {
+      if (sx >= 26 && sx <= w - 26 && sy >= 74 && sy <= h - 26) {
         continue;
       }
-      const ang = Math.atan2(sy - h * 0.5, sx - w * 0.5);
-      const clampedX = Math.max(margin, Math.min(w - margin, sx));
-      const clampedY = Math.max(margin + 66, Math.min(h - margin, sy));
 
-      ctx.save();
-      ctx.translate(clampedX, clampedY);
-      ctx.rotate(ang);
-      ctx.fillStyle = t.color;
-      ctx.strokeStyle = '#050811';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(13, 0);
-      ctx.lineTo(-9, -8);
-      ctx.lineTo(-5, 0);
-      ctx.lineTo(-9, 8);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+      const dx = sx - w * 0.5;
+      const dy = sy - h * 0.5;
+      const ang = Math.atan2(dy, dx);
+      const distMeters = Math.max(
+        1,
+        Math.round(Math.hypot(t.x - scene.player.x, t.y - scene.player.y) / 10),
+      );
+
+      // Intersect ray from screen center with padded viewport edges cleanly
+      const halfW = Math.max(40, w * 0.5 - padX);
+      const maxTop = Math.max(40, h * 0.5 - topPad);
+      const maxBot = Math.max(40, h * 0.5 - botPad);
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+
+      let scale = Infinity;
+      if (Math.abs(cos) > 1e-4) {
+        scale = Math.min(scale, halfW / Math.abs(cos));
+      }
+      if (sin < -1e-4) {
+        scale = Math.min(scale, maxTop / Math.abs(sin));
+      } else if (sin > 1e-4) {
+        scale = Math.min(scale, maxBot / Math.abs(sin));
+      }
+
+      const bx = w * 0.5 + cos * scale;
+      const by = h * 0.5 + sin * scale;
+
+      if (t.prominent) {
+        // Bold pulsing pill beacon with arrow + icon + distance ('180m')
+        const label = `${t.icon} ${distMeters}m`;
+        ctx.save();
+        ctx.font = '900 12px "JetBrains Mono", "Inter", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const tw = ctx.measureText(label).width;
+        const pw = tw + 18;
+        const ph = 24;
+
+        // Directional pointer triangle extending toward target edge
+        const tipX = bx + cos * (pw * 0.36 + 10);
+        const tipY = by + sin * (ph * 0.5 + 10);
+        ctx.save();
+        ctx.translate(tipX, tipY);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(7, 0);
+        ctx.lineTo(-5, -6.5);
+        ctx.lineTo(-2.5, 0);
+        ctx.lineTo(-5, 6.5);
+        ctx.closePath();
+        ctx.fillStyle = t.color;
+        ctx.fill();
+        ctx.strokeStyle = '#050811';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+        ctx.restore();
+
+        // Pulsing outer glow ring on pill
+        this.traceRoundedRect(ctx, bx - pw * 0.5 - 2, by - ph * 0.5 - 2, pw + 4, ph + 4, 14);
+        ctx.strokeStyle = t.color;
+        ctx.globalAlpha = 0.28 + pulse * 0.32;
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+
+        // Crisp dark pill body
+        this.traceRoundedRect(ctx, bx - pw * 0.5, by - ph * 0.5, pw, ph, 12);
+        ctx.fillStyle = 'rgba(6, 11, 24, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = t.color;
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        // High-contrast label text
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(label, bx, by + 0.5);
+        ctx.restore();
+      } else {
+        // Compact crisp elite chevron
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(ang);
+        ctx.fillStyle = t.color;
+        ctx.strokeStyle = '#050811';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(12, 0);
+        ctx.lineTo(-8, -7.5);
+        ctx.lineTo(-4, 0);
+        ctx.lineTo(-8, 7.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
@@ -2637,6 +3694,28 @@ export class NeonRenderer {
       ctx.fillRect(0, 0, w, h);
       ctx.restore();
     }
+  }
+
+  private traceRoundedRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number,
+  ): void {
+    const rad = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
   }
 
   private tracePolygon(

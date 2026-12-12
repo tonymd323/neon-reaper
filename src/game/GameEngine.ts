@@ -27,6 +27,7 @@ import {
   ENDLESS_SHIFT_INTERVAL_SEC,
   generateStageConfig,
   shiftEndlessBiome,
+  spawnMidRunTraps,
   spawnStageObjective,
   updateHazards,
 } from './systems/StageGenerator';
@@ -185,7 +186,8 @@ export class GameEngine {
   private elapsedSec = 0;
   private biomeShiftCount = 0;
   private nextBiomeShiftSec = ENDLESS_SHIFT_INTERVAL_SEC;
-  private nextObjectiveSec = 42;
+  private nextMidRunTrapSec = 32;
+  private nextObjectiveSec = 30;
   private objectiveIndex = 0;
   private activeObjective: StageObjective | null = null;
   private objectiveEnemyId: number | null = null;
@@ -435,6 +437,24 @@ export class GameEngine {
     return this.input;
   }
 
+  public getPickups(): readonly PickupEntity[] {
+    return this.pickups;
+  }
+
+  public clampToArena(
+    x: number,
+    y: number,
+    margin: number,
+  ): { x: number; y: number; clamped: boolean } {
+    const maxR = Math.max(40, this.stageConfig.arenaRadius - margin);
+    const d = Math.hypot(x, y);
+    if (d > maxR && d > 0.001) {
+      const s = maxR / d;
+      return { x: x * s, y: y * s, clamped: true };
+    }
+    return { x, y, clamped: false };
+  }
+
   public startRun(options: StartRunOptions): void {
     this.stopLoop();
     if (options.canvas) {
@@ -489,7 +509,8 @@ export class GameEngine {
     this.elapsedSec = 0;
     this.biomeShiftCount = 0;
     this.nextBiomeShiftSec = ENDLESS_SHIFT_INTERVAL_SEC;
-    this.nextObjectiveSec = 42;
+    this.nextMidRunTrapSec = 32;
+    this.nextObjectiveSec = 30;
     this.objectiveIndex = 0;
     this.activeObjective = null;
     this.objectiveEnemyId = null;
@@ -710,12 +731,54 @@ export class GameEngine {
       }
     }
 
-    // Endless Mode 90s Spatial Warp (Biome Shift + Mutator Stack)
+    // Stage Mode 180s climax check: if final boss is already dead and duration elapsed, win;
+    // if final boss is still alive at 180s, keep fighting until boss dies or player dies!
+    if (
+      this.stageConfig.mode === 'stage' &&
+      this.stageConfig.durationSec > 0 &&
+      this.elapsedSec >= this.stageConfig.durationSec &&
+      this.victoryDelayTimer < 0
+    ) {
+      const bossStillAlive = this.enemies.some((e) => e.alive && e.isFinalBoss);
+      if (!bossStillAlive && this.bossKills > 0) {
+        this.endRun(true);
+        return;
+      }
+    }
+
+    // Endless Mode 75s Spatial Warp (Biome Shift + Mutator Stack)
     if (
       this.stageConfig.mode === 'endless' &&
       this.elapsedSec >= this.nextBiomeShiftSec
     ) {
       this.triggerEndlessBiomeShift();
+    }
+
+    // Periodic mid-run random trap drops (~32s, capped at 48 hazards)
+    if (this.elapsedSec >= this.nextMidRunTrapSec) {
+      this.nextMidRunTrapSec += 32;
+      const addedTraps = spawnMidRunTraps(
+        this.stageConfig.hazards,
+        this.stageConfig.biome,
+        this.player.x,
+        this.player.y,
+        this.stageConfig.arenaRadius,
+        this.rng,
+        this.rng.int(2, 3),
+      );
+      for (let i = 0; i < addedTraps.length; i++) {
+        const hz = addedTraps[i];
+        this.weaponSystem.shockwaves.push({
+          x: hz.x,
+          y: hz.y,
+          radius: 10,
+          maxRadius: Math.max(48, hz.radius * 0.85),
+          color: hz.type === 'laser_gate' ? '#ff2e7a' : '#ff8a1e',
+          lineWidth: 3,
+          life: 0.34,
+          maxLife: 0.34,
+        });
+      }
     }
 
     // Update biome hazards & dynamic objectives
@@ -741,8 +804,10 @@ export class GameEngine {
     // 1. Player movement, regeneration & hazard interactions
     this.updatePlayer(dt);
 
-    // 2. Rebuild enemy SpatialHash
+    // 2. Rebuild enemy SpatialHash & process interactive plasma mines
     this.rebuildEnemyHash();
+    this.processPlasmaMines();
+    if (this.state !== 'playing') return;
 
     // 3. Wave Director (spawns, AI, boss patterns, enemy bullets)
     this.waveDirector.update(this.createWaveHost(), this.elapsedSec, dt);
@@ -788,6 +853,7 @@ export class GameEngine {
       biome: this.stageConfig.biome,
       arenaRadius: this.stageConfig.arenaRadius,
       hazards: this.stageConfig.hazards,
+      warpPortals: this.waveDirector.warpPortals,
       activeObjective: this.activeObjective,
       player: this.player,
       enemies: this.enemies,
@@ -1077,7 +1143,7 @@ export class GameEngine {
     const luck = this.stats.magicFindPct;
     const roll = this.rng.next();
     const slotCount: 1 | 3 | 5 =
-      roll < 0.14 + luck * 0.12 ? 5 : roll < 0.46 + luck * 0.15 ? 3 : 1;
+      roll < 0.09 + luck * 0.08 ? 5 : roll < 0.34 + luck * 0.12 ? 3 : 1;
 
     const items: ChestRewardItem[] = [];
     let totalGold = 0;
@@ -1285,6 +1351,26 @@ export class GameEngine {
       }
     }
 
+    let objectiveDistance: number | undefined;
+    let objectiveAngle: number | undefined;
+    let objectiveReward: string | undefined;
+    if (
+      this.activeObjective &&
+      !this.activeObjective.completed &&
+      !this.activeObjective.failed
+    ) {
+      const odx = this.activeObjective.x - this.player.x;
+      const ody = this.activeObjective.y - this.player.y;
+      objectiveDistance = Math.round(Math.hypot(odx, ody));
+      objectiveAngle = Math.atan2(ody, odx);
+      objectiveReward =
+        this.activeObjective.type === 'capture_beacon'
+          ? '🎁 吸铁石+大额经验'
+          : this.activeObjective.type === 'destroy_hive'
+            ? '🎁 宝箱+高额积分'
+            : '🎁 核爆+海量金币';
+    }
+
     return {
       state: this.state,
       mode: this.stageConfig.mode,
@@ -1314,6 +1400,9 @@ export class GameEngine {
       weapons: this.buildWeaponHud(),
       passives: this.buildPassiveHud(),
       activeObjective: this.activeObjective ? { ...this.activeObjective } : null,
+      objectiveDistance,
+      objectiveAngle,
+      objectiveReward,
       boss: activeBoss,
       bossPhase,
       bossShielded,
@@ -1366,7 +1455,7 @@ export class GameEngine {
       invulnTimer: 0,
       hitFlash: 0,
       xp: 0,
-      xpToNext: 22,
+      xpToNext: 28,
       level: 1,
       overdriveCharge: 0,
       overdriveActive: false,
@@ -1533,7 +1622,7 @@ export class GameEngine {
       const dx = p.x - h.x;
       const dy = p.y - h.y;
       const distSq = dx * dx + dy * dy;
-      const eff = h.radius + p.radius;
+      const eff = h.radius + p.radius + (h.type === 'laser_gate' ? 12 : 0);
       if (distSq > eff * eff) continue;
 
       if (h.type === 'energy_pillar') {
@@ -1556,6 +1645,18 @@ export class GameEngine {
       } else if (h.type === 'lava_fissure') {
         if (p.invulnTimer <= 0) {
           this.damagePlayer(8 * this.stageConfig.enemyDamageMultiplier, h.x, h.y);
+        }
+      } else if (h.type === 'laser_gate') {
+        if (p.invulnTimer <= 0) {
+          const ux = Math.cos(h.angle);
+          const uy = Math.sin(h.angle);
+          const proj = Math.max(-h.radius, Math.min(h.radius, dx * ux + dy * uy));
+          const cx = h.x + ux * proj;
+          const cy = h.y + uy * proj;
+          const segDist = Math.hypot(p.x - cx, p.y - cy);
+          if (segDist <= 10 + p.radius) {
+            this.damagePlayer(14 * this.stageConfig.enemyDamageMultiplier, cx, cy);
+          }
         }
       }
     }
@@ -1639,11 +1740,12 @@ export class GameEngine {
     if (!this.activeObjective) {
       if (this.elapsedSec >= this.nextObjectiveSec) {
         this.objectiveIndex += 1;
-        this.nextObjectiveSec = this.elapsedSec + 55;
+        this.nextObjectiveSec = this.elapsedSec + 48;
         const obj = spawnStageObjective({
           rng: this.rng,
           playerX: this.player.x,
           playerY: this.player.y,
+          arenaRadius: this.stageConfig.arenaRadius,
           tier: this.stageConfig.tier,
           elapsedSec: this.elapsedSec,
           index: this.objectiveIndex,
@@ -1730,6 +1832,8 @@ export class GameEngine {
 
     if (obj.type === 'capture_beacon') {
       this.spawnPickup('magnet', obj.x, obj.y, 1);
+      this.spawnPickup('xp_large', obj.x + 24, obj.y - 12, 28);
+      this.spawnPickup('xp_large', obj.x - 24, obj.y + 12, 28);
     } else if (obj.type === 'destroy_hive') {
       this.spawnPickup('chest', obj.x, obj.y, 1);
     } else {
@@ -1746,6 +1850,110 @@ export class GameEngine {
 
     this.activeObjective = null;
     this.objectiveEnemyId = null;
+  }
+
+  private processPlasmaMines(): void {
+    const p = this.player;
+    let combatHost: CombatHost | null = null;
+
+    for (let i = 0; i < this.stageConfig.hazards.length; i++) {
+      const h = this.stageConfig.hazards[i];
+      if (h.type !== 'plasma_mine') continue;
+
+      // 1. Detonation event (one-shot when armedTimer hits 0)
+      if (h.isActive && h.triggered) {
+        h.triggered = false;
+        const blastRadius = h.radius * 2.15;
+        this.weaponSystem.shockwaves.push({
+          x: h.x,
+          y: h.y,
+          radius: 14,
+          maxRadius: blastRadius,
+          color: '#ff5722',
+          lineWidth: 7,
+          life: 0.36,
+          maxLife: 0.36,
+        });
+        for (let k = 0; k < 10; k++) {
+          const ang = (k / 10) * Math.PI * 2 + this.rng.range(-0.2, 0.2);
+          const spd = this.rng.range(90, 220);
+          this.spawnParticle(
+            h.x,
+            h.y,
+            Math.cos(ang) * spd,
+            Math.sin(ang) * spd,
+            this.rng.range(3.5, 6),
+            k % 2 === 0 ? '#ff6d00' : '#ffea00',
+            0.35,
+            true,
+          );
+        }
+        this.audio.playExplosion(1.1);
+        this.feel.addTrauma(0.24, 0.42);
+
+        // Big AoE blast damage to enemies (players can lure hordes onto mines!)
+        const victims = this.enemyHash.queryRadius(h.x, h.y, blastRadius, this.sepQueryBuf, true);
+        if (victims.length > 0) {
+          if (!combatHost) combatHost = this.createCombatHost();
+          for (let j = 0; j < victims.length; j++) {
+            const e = victims[j];
+            if (!e.alive) continue;
+            const dmg = e.isBoss
+              ? Math.min(260, e.maxHp * 0.04)
+              : e.isElite
+                ? Math.min(300, e.maxHp * 0.14)
+                : Math.max(120, e.maxHp * 0.65);
+            this.weaponSystem.applyHit(combatHost, e, {
+              damage: dmg,
+              weaponId: 'nova_field',
+              synergy: 'blast',
+              knockback: 260,
+              sourceX: h.x,
+              sourceY: h.y,
+              isHeavy: true,
+              isProc: true,
+            });
+          }
+        }
+
+        // Moderate damage to careless player caught in blast radius
+        const pDist = Math.hypot(p.x - h.x, p.y - h.y);
+        if (pDist <= h.radius * 1.45 + p.radius) {
+          this.damagePlayer(16 * this.stageConfig.enemyDamageMultiplier, h.x, h.y);
+          if (this.state !== 'playing') return;
+        }
+        continue;
+      }
+
+      // 2. Ready mine trigger check (player OR any enemy enters trigger zone)
+      if (!h.isActive && !h.isTelegraphing && (h.cooldownTimer ?? 0) <= 0) {
+        const pRad = h.radius + p.radius;
+        const pdx = p.x - h.x;
+        const pdy = p.y - h.y;
+        let tripped = pdx * pdx + pdy * pdy <= pRad * pRad;
+
+        if (!tripped) {
+          const nearby = this.enemyHash.queryRadius(h.x, h.y, h.radius + 32, this.sepQueryBuf, false);
+          for (let j = 0; j < nearby.length; j++) {
+            const e = nearby[j];
+            if (!e.alive || e.isObjectiveTarget) continue;
+            const edx = e.x - h.x;
+            const edy = e.y - h.y;
+            const eRad = h.radius + e.radius;
+            if (edx * edx + edy * edy <= eRad * eRad) {
+              tripped = true;
+              break;
+            }
+          }
+        }
+
+        if (tripped) {
+          h.armedTimer = h.telegraphDuration || 0.75;
+          h.isTelegraphing = true;
+          h.triggered = false;
+        }
+      }
+    }
   }
 
   private rebuildEnemyHash(): void {
@@ -1953,13 +2161,13 @@ export class GameEngine {
         this.spawnPickup('gold', enemy.x + this.rng.range(-10, 10), enemy.y + this.rng.range(-10, 10), 10);
       }
 
-      // Rare special drops (medkit / magnet / EMP nuke)
+      // Rare special drops from regular mobs (halved so elites & objectives remain primary sources)
       const specialRoll = this.rng.next();
-      if (specialRoll < 0.0045) {
+      if (specialRoll < 0.002) {
         this.spawnPickup('magnet', enemy.x, enemy.y, 1);
-      } else if (specialRoll < 0.0075) {
+      } else if (specialRoll < 0.0034) {
         this.spawnPickup('nuke', enemy.x, enemy.y, 1);
-      } else if (specialRoll < 0.014) {
+      } else if (specialRoll < 0.0066) {
         this.spawnPickup('medkit', enemy.x, enemy.y, 0.25);
       }
     }
@@ -2137,7 +2345,7 @@ export class GameEngine {
     return e;
   }
 
-  private spawnPickup(type: PickupType, x: number, y: number, value: number): void {
+  public spawnPickup(type: PickupType, x: number, y: number, value: number): void {
     // Merge oldest small XP gem if pickup count gets huge
     if (this.pickups.length >= 420 && type === 'xp_small') {
       const oldest = this.pickups.find((p) => p.active && p.type === 'xp_small');
@@ -2148,15 +2356,24 @@ export class GameEngine {
       }
     }
 
+    const pos = this.clampToArena(x, y, 55);
     const p = this.pickupPool.acquire();
     p.active = true;
     p.type = type;
-    p.x = x;
-    p.y = y;
-    const ang = this.rng.range(0, Math.PI * 2);
-    const spd = type === 'chest' ? 35 : this.rng.range(45, 95);
-    p.vx = Math.cos(ang) * spd;
-    p.vy = Math.sin(ang) * spd;
+    p.x = pos.x;
+    p.y = pos.y;
+    if (pos.clamped) {
+      // Original drop point was outside arena - 55 -> bounce clearly inward toward (0, 0)!
+      const inwardAng = Math.atan2(-pos.y, -pos.x) + this.rng.range(-0.45, 0.45);
+      const spd = type === 'chest' ? 75 : this.rng.range(95, 145);
+      p.vx = Math.cos(inwardAng) * spd;
+      p.vy = Math.sin(inwardAng) * spd;
+    } else {
+      const ang = this.rng.range(0, Math.PI * 2);
+      const spd = type === 'chest' ? 35 : this.rng.range(45, 95);
+      p.vx = Math.cos(ang) * spd;
+      p.vy = Math.sin(ang) * spd;
+    }
     p.value = value;
     p.radius = type === 'chest' ? 18 : type === 'xp_small' ? 7 : 10;
     p.magnetized = false;
@@ -2182,9 +2399,9 @@ export class GameEngine {
         item.vy *= drag;
       }
 
-      const dx = p.x - item.x;
-      const dy = p.y - item.y;
-      const distSq = dx * dx + dy * dy;
+      let dx = p.x - item.x;
+      let dy = p.y - item.y;
+      let distSq = dx * dx + dy * dy;
 
       if (item.type !== 'chest' && !item.magnetized && distSq <= pickupRangeSq) {
         item.magnetized = true;
@@ -2205,6 +2422,22 @@ export class GameEngine {
           item.x += (dx / dist) * pullSpeed * dt;
           item.y += (dy / dist) * pullSpeed * dt;
         }
+      }
+
+      // Hard-clamp every active pickup strictly inside arenaRadius - 40 every tick
+      const bound = this.clampToArena(item.x, item.y, 40);
+      if (bound.clamped) {
+        item.x = bound.x;
+        item.y = bound.y;
+        if (!item.magnetized) {
+          const len = Math.hypot(item.x, item.y) || 1;
+          const spd = Math.hypot(item.vx, item.vy) * 0.5;
+          item.vx = -(item.x / len) * spd;
+          item.vy = -(item.y / len) * spd;
+        }
+        dx = p.x - item.x;
+        dy = p.y - item.y;
+        distSq = dx * dx + dy * dy;
       }
 
       const collectDist = p.radius + item.radius + 8;
@@ -2324,7 +2557,9 @@ export class GameEngine {
     while (this.player.xp >= this.player.xpToNext) {
       this.player.xp -= this.player.xpToNext;
       this.player.level += 1;
-      this.player.xpToNext = Math.round(22 + this.player.level * 12 + Math.pow(this.player.level, 1.42) * 3.2);
+      this.player.xpToNext = Math.round(
+        14 + this.player.level * 12 + this.player.level * this.player.level * 2.4,
+      );
       if (this.state === 'playing') {
         this.openLevelUpModal();
       } else {
@@ -2441,10 +2676,10 @@ export class GameEngine {
   private rollCardRarity(): RarityId {
     const mf = this.stats.magicFindPct;
     const roll = this.rng.next();
-    if (roll < 0.04 + mf * 0.06) return 'legendary';
-    if (roll < 0.14 + mf * 0.1) return 'epic';
-    if (roll < 0.34 + mf * 0.12) return 'rare';
-    if (roll < 0.62) return 'uncommon';
+    if (roll < 0.02 + mf * 0.035) return 'legendary';
+    if (roll < 0.08 + mf * 0.06) return 'epic';
+    if (roll < 0.24 + mf * 0.09) return 'rare';
+    if (roll < 0.56) return 'uncommon';
     return 'common';
   }
 

@@ -5,6 +5,7 @@ import type {
   EnemyArchetypeId,
   StageConfig,
   StageHazard,
+  WarpPortal,
 } from '../types';
 import type {
   BossTelegraph,
@@ -56,22 +57,57 @@ export interface WaveDirectorHost {
 }
 
 const MAX_ACTIVE_ENEMIES = 320;
+const MAX_WARP_PORTALS = 8;
+
+function clampToArena(
+  x: number,
+  y: number,
+  arenaRadius: number,
+  margin: number,
+): { x: number; y: number } {
+  const maxR = Math.max(40, arenaRadius - margin);
+  const d = Math.hypot(x, y);
+  if (d > maxR && d > 0.001) {
+    const s = maxR / d;
+    return { x: x * s, y: y * s };
+  }
+  return { x, y };
+}
 
 export class WaveDirector {
+  public warpPortals: WarpPortal[] = [];
+
   private spawnTimer = 0.25;
   private triggeredEvents = new Set<string>();
-  private nextEndlessMiniSec = 95;
-  private nextEndlessBossSec = 120;
-  private nextEndlessRingSec = 150;
+  private nextWarpPortalSec = 18;
+  private warpPortalSeq = 0;
+  private nextEndlessMiniSec = 45;
+  private nextEndlessBossSec = 95;
+  private nextEndlessRingSec = 110;
   private endlessBossCount = 0;
 
   public reset(): void {
+    this.warpPortals = [];
     this.spawnTimer = 0.2;
     this.triggeredEvents.clear();
-    this.nextEndlessMiniSec = 95;
-    this.nextEndlessBossSec = 120;
-    this.nextEndlessRingSec = 150;
+    this.nextWarpPortalSec = 18;
+    this.warpPortalSeq = 0;
+    this.nextEndlessMiniSec = 45;
+    this.nextEndlessBossSec = 95;
+    this.nextEndlessRingSec = 110;
     this.endlessBossCount = 0;
+  }
+
+  private spawnClampedEnemy(
+    host: WaveDirectorHost,
+    archetype: EnemyArchetypeId,
+    x: number,
+    y: number,
+    overrides?: Parameters<WaveDirectorHost['spawnEnemy']>[3],
+    margin = 60,
+  ): EnemyEntity {
+    const pos = clampToArena(x, y, host.stageConfig.arenaRadius, margin);
+    return host.spawnEnemy(archetype, pos.x, pos.y, overrides);
   }
 
   public update(host: WaveDirectorHost, elapsedSec: number, dt: number): void {
@@ -84,35 +120,68 @@ export class WaveDirector {
       this.checkEndlessMilestones(host, elapsedSec);
     }
 
-    // 2. Continuous horde spawning (snappy early game, escalating mid-to-late pressure)
+    // 1b. Periodic Mid-Range Warp Ambush Portals (starting at 18s, every 13-17s, faster late game)
+    if (elapsedSec >= this.nextWarpPortalSec && host.enemies.length < MAX_ACTIVE_ENEMIES - 12) {
+      const paceScale = Math.max(0.74, 1 - elapsedSec / 380);
+      this.nextWarpPortalSec = elapsedSec + rng.range(13, 17) * paceScale;
+      const portalCount = elapsedSec < 50 ? 2 : elapsedSec < 115 ? 3 : rng.int(3, 4);
+      this.spawnWarpAmbush(host, elapsedSec, portalCount);
+    }
+    this.updateWarpPortals(host, elapsedSec, dt);
+
+    // 2. Continuous horde spawning (mix of Directional Flank/Pincer waves + varied mid/outer rings)
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0 && host.enemies.length < MAX_ACTIVE_ENEMIES) {
-      const timeFactor = 1 + elapsedSec / 58;
-      const baseInterval = Math.max(0.2, 0.98 / (timeFactor * stageConfig.spawnRateMultiplier));
+      const timeFactor = 1 + elapsedSec / 48;
+      const baseInterval = Math.max(0.18, 0.92 / (timeFactor * stageConfig.spawnRateMultiplier));
       this.spawnTimer = baseInterval;
 
       const batchSize = Math.min(
-        16,
-        Math.max(2, Math.floor((2.2 + elapsedSec / 38) * Math.sqrt(stageConfig.spawnRateMultiplier))),
+        18,
+        Math.max(2, Math.floor((2.4 + elapsedSec / 32) * Math.sqrt(stageConfig.spawnRateMultiplier))),
       );
 
       const favored = BIOMES[stageConfig.biome].favoredEnemies;
       const hpScale = this.computeTimeHpScale(stageConfig, elapsedSec, host.biomeShiftCount);
+      const speedScale = this.computeTimeSpeedScale(stageConfig, elapsedSec);
       const dmgScale =
-        stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 180 + host.biomeShiftCount * 0.14);
+        stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 145 + host.biomeShiftCount * 0.16);
+
+      const isFlankPincer = rng.chance(0.32);
+      const faceAng = Math.atan2(player.facingY || -1, player.facingX || 0);
 
       for (let i = 0; i < batchSize; i++) {
         if (host.enemies.length >= MAX_ACTIVE_ENEMIES) break;
         const archetype = this.pickEnemyArchetype(elapsedSec, favored, rng);
-        const ang = rng.range(0, Math.PI * 2);
-        const dist = rng.range(360, 520);
-        host.spawnEnemy(
+
+        let ang: number;
+        let dist: number;
+        if (isFlankPincer) {
+          // Ahead cut-off + opposing flank pincer
+          const lane = i % 3;
+          if (lane === 0) {
+            ang = faceAng + rng.range(-0.55, 0.55);
+            dist = rng.range(275, 415);
+          } else if (lane === 1) {
+            ang = faceAng + Math.PI * 0.5 + rng.range(-0.38, 0.38);
+            dist = rng.range(295, 435);
+          } else {
+            ang = faceAng - Math.PI * 0.5 + rng.range(-0.38, 0.38);
+            dist = rng.range(295, 435);
+          }
+        } else {
+          ang = rng.range(0, Math.PI * 2);
+          dist = rng.range(310, 495);
+        }
+
+        this.spawnClampedEnemy(
+          host,
           archetype,
           player.x + Math.cos(ang) * dist,
           player.y + Math.sin(ang) * dist,
           {
             hpScale,
-            speedScale: stageConfig.enemySpeedMultiplier,
+            speedScale,
             dmgScale,
           },
         );
@@ -126,18 +195,119 @@ export class WaveDirector {
     this.updateTelegraphs(host, dt);
   }
 
+  private spawnWarpAmbush(
+    host: WaveDirectorHost,
+    elapsedSec: number,
+    portalCount: number,
+  ): void {
+    const { player, stageConfig, rng } = host;
+    const baseAng = rng.range(0, Math.PI * 2);
+    const colors = ['#ff1744', '#ff2e7a', '#e040fb'];
+
+    for (let i = 0; i < portalCount; i++) {
+      if (this.warpPortals.length >= MAX_WARP_PORTALS) break;
+      const ang = baseAng + (i / portalCount) * Math.PI * 2 + rng.range(-0.35, 0.35);
+      const dist = rng.range(165, 290);
+      const pos = clampToArena(
+        player.x + Math.cos(ang) * dist,
+        player.y + Math.sin(ang) * dist,
+        stageConfig.arenaRadius,
+        90,
+      );
+      this.warpPortalSeq += 1;
+      const squadCount = elapsedSec < 60 ? 3 : elapsedSec < 120 ? 4 : 5;
+      this.warpPortals.push({
+        id: `wp_${this.warpPortalSeq}`,
+        x: Math.round(pos.x),
+        y: Math.round(pos.y),
+        radius: 44,
+        timer: 1.05,
+        maxTimer: 1.05,
+        color: colors[i % colors.length],
+        count: squadCount,
+      });
+    }
+  }
+
+  private updateWarpPortals(host: WaveDirectorHost, elapsedSec: number, dt: number): void {
+    const { stageConfig, rng } = host;
+    const hpScale = this.computeTimeHpScale(stageConfig, elapsedSec, host.biomeShiftCount);
+    const speedScale = this.computeTimeSpeedScale(stageConfig, elapsedSec);
+    const dmgScale =
+      stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 145 + host.biomeShiftCount * 0.16);
+
+    for (let i = this.warpPortals.length - 1; i >= 0; i--) {
+      const portal = this.warpPortals[i];
+      portal.timer -= dt;
+      if (portal.timer > 0) continue;
+
+      // Rift bursts open with an aggressive vanguard squad!
+      host.shockwaves.push({
+        x: portal.x,
+        y: portal.y,
+        radius: 12,
+        maxRadius: 96,
+        color: portal.color,
+        lineWidth: 5,
+        life: 0.3,
+        maxLife: 0.3,
+      });
+
+      const squadPool: EnemyArchetypeId[] =
+        elapsedSec < 45
+          ? ['charger', 'assassin', 'shooter']
+          : elapsedSec < 105
+            ? ['assassin', 'charger', 'shooter', 'splitter', 'tank']
+            : ['assassin', 'charger', 'shooter', 'tank', 'assassin'];
+
+      for (let k = 0; k < portal.count; k++) {
+        if (host.enemies.length >= MAX_ACTIVE_ENEMIES) break;
+        const arch = rng.pick(squadPool);
+        const ang = (k / Math.max(1, portal.count)) * Math.PI * 2 + rng.range(-0.25, 0.25);
+        const r = rng.range(10, 28);
+        this.spawnClampedEnemy(
+          host,
+          arch,
+          portal.x + Math.cos(ang) * r,
+          portal.y + Math.sin(ang) * r,
+          {
+            hpScale: hpScale * 1.05,
+            speedScale: speedScale * 1.06,
+            dmgScale,
+          },
+        );
+      }
+
+      // Late-game occasional elite vanguard burst (14% chance after 75s)
+      if (elapsedSec >= 75 && rng.chance(0.14) && host.enemies.length < MAX_ACTIVE_ENEMIES) {
+        this.spawnClampedEnemy(host, 'mini_boss', portal.x, portal.y, {
+          hpScale: hpScale * 0.68,
+          speedScale: speedScale * 1.05,
+          dmgScale,
+          nameOverride: '裂隙突袭精英',
+        });
+      }
+
+      this.warpPortals.splice(i, 1);
+    }
+  }
+
   private computeTimeHpScale(
     config: StageConfig,
     elapsedSec: number,
     biomeShifts: number,
   ): number {
-    // Early 0-45s stays crisp & rewarding; mid-to-late curves meaningfully upward
+    // Crisp early game, escalating mid-to-late challenge so player never becomes AFK invincible
     const ramp =
       config.mode === 'endless'
-        ? 1 + elapsedSec / 44 + Math.pow(elapsedSec / 118, 2.1) + biomeShifts * 0.65
-        : 1 + elapsedSec / 50 + Math.pow(elapsedSec / 135, 2.05);
-    const tierRamp = 1 + Math.max(0, config.tier - 1) * 0.12 * Math.min(1.5, elapsedSec / 180);
+        ? 1 + elapsedSec / 38 + Math.pow(elapsedSec / 95, 2.15) + biomeShifts * 0.72
+        : 1 + elapsedSec / 38 + Math.pow(elapsedSec / 95, 2.15);
+    const tierRamp = 1 + Math.max(0, config.tier - 1) * 0.14 * Math.min(1.6, elapsedSec / 150);
     return config.enemyHpMultiplier * ramp * tierRamp;
+  }
+
+  private computeTimeSpeedScale(config: StageConfig, elapsedSec: number): number {
+    return config.enemySpeedMultiplier * (1 + Math.min(0.24, elapsedSec / 380));
   }
 
   private pickEnemyArchetype(
@@ -145,19 +315,26 @@ export class WaveDirector {
     favored: EnemyArchetypeId[],
     rng: SeededRng,
   ): EnemyArchetypeId {
-    if (elapsedSec < 25) {
-      return rng.chance(0.78) ? 'swarmer' : favored[0] ?? 'swarmer';
+    if (elapsedSec < 20) {
+      return rng.chance(0.74) ? 'swarmer' : favored[0] ?? 'swarmer';
     }
-    if (elapsedSec < 70) {
-      const pool: EnemyArchetypeId[] = ['swarmer', 'swarmer', 'charger', favored[1] ?? 'shooter'];
+    if (elapsedSec < 55) {
+      const pool: EnemyArchetypeId[] = [
+        'swarmer',
+        'swarmer',
+        'charger',
+        'shooter',
+        favored[1] ?? 'assassin',
+      ];
       return rng.pick(pool);
     }
-    if (elapsedSec < 140) {
+    if (elapsedSec < 105) {
       const pool: EnemyArchetypeId[] = [
         'swarmer',
         'charger',
         'shooter',
         'splitter',
+        'assassin',
         ...favored,
       ];
       return rng.pick(pool);
@@ -177,99 +354,148 @@ export class WaveDirector {
   private checkStageMilestones(host: WaveDirectorHost, elapsedSec: number): void {
     const { player, stageConfig, rng } = host;
     const hpScale = this.computeTimeHpScale(stageConfig, elapsedSec, 0);
-    const dmgScale = stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 180);
+    const speedScale = this.computeTimeSpeedScale(stageConfig, elapsedSec);
+    const dmgScale = stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 145);
 
-    // 1:00 Mini-Boss
-    if (elapsedSec >= 60 && !this.triggeredEvents.has('stage_miniboss_60')) {
-      this.triggeredEvents.add('stage_miniboss_60');
+    // 0:22 — Vanguard Elite Squad (compact HP 0.75x + escorts)
+    if (elapsedSec >= 22 && !this.triggeredEvents.has('stage_vanguard_22')) {
+      this.triggeredEvents.add('stage_vanguard_22');
       const ang = rng.range(0, Math.PI * 2);
-      host.spawnEnemy(
-        'mini_boss',
-        player.x + Math.cos(ang) * 420,
-        player.y + Math.sin(ang) * 420,
-        { hpScale: hpScale * 1.05, dmgScale, speedScale: stageConfig.enemySpeedMultiplier },
-      );
+      const ex = player.x + Math.cos(ang) * 370;
+      const ey = player.y + Math.sin(ang) * 370;
+      this.spawnClampedEnemy(host, 'mini_boss', ex, ey, {
+        hpScale: hpScale * 0.75,
+        dmgScale: dmgScale * 0.92,
+        speedScale,
+        nameOverride: '先遣猎杀者',
+      });
+      for (let i = 0; i < 4; i++) {
+        const eAng = ang + (i - 1.5) * 0.35;
+        this.spawnClampedEnemy(
+          host,
+          i % 2 === 0 ? 'charger' : 'swarmer',
+          ex + Math.cos(eAng) * 52,
+          ey + Math.sin(eAng) * 52,
+          { hpScale: hpScale * 0.85, speedScale, dmgScale },
+        );
+      }
       host.onBossWarning();
-      host.showBanner('⚠ 精英猎杀者来袭！击败掉落超级补给箱');
+      host.showBanner('⚠ 先遣精英小队来袭！击杀必掉超级补给箱！');
     }
 
-    // 1:45 120+ Fragile Glow-Bug Encirclement Ring!
-    if (elapsedSec >= 105 && !this.triggeredEvents.has('stage_ring_105')) {
-      this.triggeredEvents.add('stage_ring_105');
-      this.spawnEncirclementRing(host, 124, hpScale * 0.34);
-      host.showBanner('💥 荧光虫潮合围！尽情收割！');
-    }
-
-    // 2:20 Mid-Stage Vanguard Elite for higher mid-game tension
-    if (elapsedSec >= 140 && !this.triggeredEvents.has('stage_vanguard_140')) {
-      this.triggeredEvents.add('stage_vanguard_140');
+    // 0:48 — Mini-Boss #1 (铁壁粉碎者) + Warp Ambush!
+    if (elapsedSec >= 48 && !this.triggeredEvents.has('stage_miniboss_48')) {
+      this.triggeredEvents.add('stage_miniboss_48');
       const ang = rng.range(0, Math.PI * 2);
-      host.spawnEnemy(
+      this.spawnClampedEnemy(
+        host,
         'mini_boss',
-        player.x + Math.cos(ang) * 420,
-        player.y + Math.sin(ang) * 420,
+        player.x + Math.cos(ang) * 390,
+        player.y + Math.sin(ang) * 390,
         {
-          hpScale: hpScale * 1.12,
-          dmgScale: dmgScale * 1.05,
-          speedScale: stageConfig.enemySpeedMultiplier * 1.05,
-          nameOverride: '虚空先锋猎手',
+          hpScale: hpScale * 1.02,
+          dmgScale,
+          speedScale: speedScale * 1.04,
+          nameOverride: '铁壁粉碎者',
         },
       );
+      this.spawnWarpAmbush(host, elapsedSec, 2);
       host.onBossWarning();
-      host.showBanner('⚠ 虚空先锋猎手突袭！小心高速冲锋！');
+      host.showBanner('⚠ 精英「铁壁粉碎者」降临 + 裂隙伏击！');
     }
 
-    // 3:00 Twin Elites
-    if (elapsedSec >= 180 && !this.triggeredEvents.has('stage_twins_180')) {
-      this.triggeredEvents.add('stage_twins_180');
+    // 1:08 — Glow-Bug Ring (110 fast fragile bugs) + Portal Ambush!
+    if (elapsedSec >= 68 && !this.triggeredEvents.has('stage_ring_68')) {
+      this.triggeredEvents.add('stage_ring_68');
+      this.spawnEncirclementRing(host, 110, hpScale * 0.34);
+      this.spawnWarpAmbush(host, elapsedSec, 2);
+      host.showBanner('💥 荧光虫潮合围 + 空间裂隙突袭！');
+    }
+
+    // 1:28 — Twin Elites (双子猎杀者·α/β) + Flank Chargers!
+    if (elapsedSec >= 88 && !this.triggeredEvents.has('stage_twins_88')) {
+      this.triggeredEvents.add('stage_twins_88');
       const baseAng = rng.range(0, Math.PI * 2);
       for (let i = 0; i < 2; i++) {
         const ang = baseAng + i * Math.PI;
-        host.spawnEnemy(
+        this.spawnClampedEnemy(
+          host,
           'mini_boss',
-          player.x + Math.cos(ang) * 430,
-          player.y + Math.sin(ang) * 430,
+          player.x + Math.cos(ang) * 390,
+          player.y + Math.sin(ang) * 390,
           {
-            hpScale: hpScale * 1.15,
-            dmgScale: dmgScale * 1.08,
-            speedScale: stageConfig.enemySpeedMultiplier * 1.04,
+            hpScale: hpScale * 1.05,
+            dmgScale: dmgScale * 1.06,
+            speedScale: speedScale * 1.05,
             nameOverride: i === 0 ? '双子猎杀者·α' : '双子猎杀者·β',
           },
         );
       }
+      for (let c = 0; c < 6; c++) {
+        const ang = baseAng + Math.PI * 0.5 + (c % 2 === 0 ? 0 : Math.PI) + rng.range(-0.3, 0.3);
+        this.spawnClampedEnemy(
+          host,
+          'charger',
+          player.x + Math.cos(ang) * 340,
+          player.y + Math.sin(ang) * 340,
+          { hpScale, speedScale: speedScale * 1.08, dmgScale },
+        );
+      }
       host.onBossWarning();
-      host.showBanner('⚠⚠ 双子精英降临！双倍战利品！');
+      host.showBanner('⚠⚠ 双子精英「α / β」降临！侧翼冲锋包抄！');
     }
 
-    // 3:45 Pre-Boss Siege Elite
-    if (elapsedSec >= 225 && !this.triggeredEvents.has('stage_siege_225')) {
-      this.triggeredEvents.add('stage_siege_225');
-      const ang = rng.range(0, Math.PI * 2);
-      host.spawnEnemy(
-        'mini_boss',
-        player.x + Math.cos(ang) * 420,
-        player.y + Math.sin(ang) * 420,
+    // 1:55 (115s) — Elite Trio Rush (3 staggered elites + shooter escort)
+    if (elapsedSec >= 115 && !this.triggeredEvents.has('stage_trio_115')) {
+      this.triggeredEvents.add('stage_trio_115');
+      const baseAng = rng.range(0, Math.PI * 2);
+      const trioNames = ['虚空突袭者', '苍穹裁决者', '深渊践踏者'];
+      for (let i = 0; i < 3; i++) {
+        const ang = baseAng + (i / 3) * Math.PI * 2;
+        this.spawnClampedEnemy(
+          host,
+          'mini_boss',
+          player.x + Math.cos(ang) * (360 + i * 35),
+          player.y + Math.sin(ang) * (360 + i * 35),
+          {
+            hpScale: hpScale * 0.9,
+            dmgScale: dmgScale * 1.08,
+            speedScale: speedScale * 1.06,
+            nameOverride: trioNames[i],
+          },
+        );
+      }
+      for (let s = 0; s < 5; s++) {
+        const ang = baseAng + (s / 5) * Math.PI * 2 + 0.3;
+        this.spawnClampedEnemy(
+          host,
+          'shooter',
+          player.x + Math.cos(ang) * 330,
+          player.y + Math.sin(ang) * 330,
+          { hpScale, speedScale, dmgScale },
+        );
+      }
+      host.onBossWarning();
+      host.showBanner('⚠⚠⚠ 精英三连猛攻！终局Boss倒计时30秒！');
+    }
+
+    // 2:25 (145s) — Final Boss OMEGA NEXUS (3-Phase Epic Duel!)
+    if (elapsedSec >= 145 && !this.triggeredEvents.has('stage_boss_145')) {
+      this.triggeredEvents.add('stage_boss_145');
+      this.spawnClampedEnemy(
+        host,
+        'boss',
+        player.x,
+        player.y - 380,
         {
-          hpScale: hpScale * 1.2,
-          dmgScale: dmgScale * 1.1,
-          speedScale: stageConfig.enemySpeedMultiplier * 1.06,
-          nameOverride: '铁壁破坏者',
+          hpScale: hpScale * 1.18,
+          dmgScale: dmgScale * 1.15,
+          speedScale,
+          isFinalBoss: true,
+          nameOverride: 'OMEGA NEXUS',
         },
+        80,
       );
-      host.onBossWarning();
-      host.showBanner('⚠ 铁壁破坏者压境！终局倒计时！');
-    }
-
-    // 4:30 Final Boss OMEGA NEXUS (3-Phase Epic Duel!)
-    if (elapsedSec >= 270 && !this.triggeredEvents.has('stage_boss_270')) {
-      this.triggeredEvents.add('stage_boss_270');
-      host.spawnEnemy('boss', player.x, player.y - 420, {
-        hpScale: hpScale * 1.15,
-        dmgScale: dmgScale * 1.15,
-        speedScale: stageConfig.enemySpeedMultiplier,
-        isFinalBoss: true,
-        nameOverride: 'OMEGA NEXUS',
-      });
       host.onBossWarning();
       host.showBanner('☠ 终极 BOSS「OMEGA NEXUS」降临！三阶段决战！');
     }
@@ -278,57 +504,47 @@ export class WaveDirector {
   private checkEndlessMilestones(host: WaveDirectorHost, elapsedSec: number): void {
     const { player, stageConfig, rng } = host;
     const hpScale = this.computeTimeHpScale(stageConfig, elapsedSec, host.biomeShiftCount);
+    const speedScale = this.computeTimeSpeedScale(stageConfig, elapsedSec);
     const dmgScale =
-      stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 180 + host.biomeShiftCount * 0.14);
+      stageConfig.enemyDamageMultiplier * (1 + elapsedSec / 145 + host.biomeShiftCount * 0.16);
 
-    // 55s early mini-boss so endless has an early chest spike
-    if (elapsedSec >= 55 && !this.triggeredEvents.has('endless_mini_55')) {
-      this.triggeredEvents.add('endless_mini_55');
-      const ang = rng.range(0, Math.PI * 2);
-      host.spawnEnemy(
-        'mini_boss',
-        player.x + Math.cos(ang) * 410,
-        player.y + Math.sin(ang) * 410,
-        { hpScale, dmgScale, speedScale: stageConfig.enemySpeedMultiplier },
-      );
-      host.onBossWarning();
-      host.showBanner('⚠ 无尽先遣精英降临！');
-    }
-
-    // Recurring roaming elites every 80s for steady mid/late challenge
+    // Recurring roaming elites every 45s for tight high-intensity pacing
     if (elapsedSec >= this.nextEndlessMiniSec) {
-      this.nextEndlessMiniSec += 80;
+      this.nextEndlessMiniSec += 45;
       const ang = rng.range(0, Math.PI * 2);
-      host.spawnEnemy(
+      this.spawnClampedEnemy(
+        host,
         'mini_boss',
-        player.x + Math.cos(ang) * 420,
-        player.y + Math.sin(ang) * 420,
+        player.x + Math.cos(ang) * 390,
+        player.y + Math.sin(ang) * 390,
         {
-          hpScale: hpScale * 1.08,
+          hpScale: hpScale * 1.02,
           dmgScale,
-          speedScale: stageConfig.enemySpeedMultiplier * 1.05,
+          speedScale: speedScale * 1.05,
         },
       );
       host.onBossWarning();
       host.showBanner('⚠ 精英猎杀者来袭！');
     }
 
-    // Every 120s escalating 3-Phase Boss cycle
+    // Every 95s escalating 3-Phase Boss cycle
     if (elapsedSec >= this.nextEndlessBossSec) {
       this.endlessBossCount += 1;
-      this.nextEndlessBossSec += 120;
+      this.nextEndlessBossSec += 95;
       const ang = rng.range(0, Math.PI * 2);
-      host.spawnEnemy(
+      this.spawnClampedEnemy(
+        host,
         'boss',
-        player.x + Math.cos(ang) * 440,
-        player.y + Math.sin(ang) * 440,
+        player.x + Math.cos(ang) * 400,
+        player.y + Math.sin(ang) * 400,
         {
-          hpScale: hpScale * (1.0 + this.endlessBossCount * 0.25),
+          hpScale: hpScale * (1.0 + this.endlessBossCount * 0.24),
           dmgScale: dmgScale * (1 + this.endlessBossCount * 0.12),
-          speedScale: stageConfig.enemySpeedMultiplier,
+          speedScale,
           isFinalBoss: false,
           nameOverride: `OMEGA NEXUS Mk.${this.endlessBossCount}`,
         },
+        80,
       );
       host.onBossWarning();
       host.showBanner(`☠ 周期 BOSS「OMEGA NEXUS Mk.${this.endlessBossCount}」降临！`);
@@ -336,8 +552,8 @@ export class WaveDirector {
 
     // Periodic fragile glow-bug ring for cathartic horde mowing
     if (elapsedSec >= this.nextEndlessRingSec) {
-      this.nextEndlessRingSec += 150;
-      this.spawnEncirclementRing(host, 120, hpScale * 0.32);
+      this.nextEndlessRingSec += 110;
+      this.spawnEncirclementRing(host, 110, hpScale * 0.34);
       host.showBanner('💥 虚空荧光虫潮合围！');
     }
   }
@@ -348,17 +564,18 @@ export class WaveDirector {
     hpScale: number,
   ): void {
     const { player, stageConfig } = host;
-    const ringRadius = 420;
+    const ringRadius = 400;
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2;
       const jitter = (i % 2 === 0 ? 1 : -1) * 18;
-      host.spawnEnemy(
+      this.spawnClampedEnemy(
+        host,
         'swarmer',
         player.x + Math.cos(ang) * (ringRadius + jitter),
         player.y + Math.sin(ang) * (ringRadius + jitter),
         {
           hpScale,
-          speedScale: stageConfig.enemySpeedMultiplier * 0.92,
+          speedScale: stageConfig.enemySpeedMultiplier * 0.95,
           dmgScale: stageConfig.enemyDamageMultiplier * 0.85,
         },
       );
@@ -413,7 +630,7 @@ export class WaveDirector {
       // Objective targets have custom movement
       if (e.isObjectiveTarget) {
         if (e.objectiveType === 'hunt_golden') {
-          // Flee from player while curving tangentially
+          // Flee from player while curving tangentially, strictly steered inside arenaRadius - 150
           const dx = e.x - player.x;
           const dy = e.y - player.y;
           const dist = Math.hypot(dx, dy) || 1;
@@ -421,11 +638,29 @@ export class WaveDirector {
           const fleeY = dy / dist;
           const tangX = -fleeY;
           const tangY = fleeX;
+          let dirX = fleeX * 0.72 + tangX * 0.68;
+          let dirY = fleeY * 0.72 + tangY * 0.68;
+
+          const maxRunnerR = Math.max(120, stageConfig.arenaRadius - 150);
+          const fromOrigin = Math.hypot(e.x, e.y);
+          if (fromOrigin > maxRunnerR - 120 && fromOrigin > 0.001) {
+            // Smoothly steer inward away from arena wall
+            const inwardWeight = Math.min(1.6, (fromOrigin - (maxRunnerR - 120)) / 90);
+            dirX += (-e.x / fromOrigin) * inwardWeight;
+            dirY += (-e.y / fromOrigin) * inwardWeight;
+          }
+          const dirLen = Math.hypot(dirX, dirY) || 1;
           const spd = e.speed * (e.slowTimer > 0 ? 0.65 : 1);
-          e.vx = (fleeX * 0.72 + tangX * 0.68) * spd;
-          e.vy = (fleeY * 0.72 + tangY * 0.68) * spd;
-          e.x += e.vx * dt;
-          e.y += e.vy * dt;
+          e.vx = (dirX / dirLen) * spd;
+          e.vy = (dirY / dirLen) * spd;
+          const nextPos = clampToArena(
+            e.x + e.vx * dt,
+            e.y + e.vy * dt,
+            stageConfig.arenaRadius,
+            150,
+          );
+          e.x = nextPos.x;
+          e.y = nextPos.y;
         }
         continue;
       }
@@ -452,11 +687,17 @@ export class WaveDirector {
       const nx = dx / dist;
       const ny = dy / dist;
 
-      // Teleport distant stragglers smoothly closer so hordes stay dense
+      // Teleport distant stragglers smoothly closer so hordes stay dense (clamped inside arena)
       if (!e.isBoss && !e.isElite && dist > 860) {
         const wrapAng = rng.range(0, Math.PI * 2);
-        e.x = player.x + Math.cos(wrapAng) * 470;
-        e.y = player.y + Math.sin(wrapAng) * 470;
+        const wrapped = clampToArena(
+          player.x + Math.cos(wrapAng) * 440,
+          player.y + Math.sin(wrapAng) * 440,
+          stageConfig.arenaRadius,
+          60,
+        );
+        e.x = wrapped.x;
+        e.y = wrapped.y;
         continue;
       }
 
@@ -477,9 +718,9 @@ export class WaveDirector {
           e.vy = nx * e.speed * 0.4 * speedMod;
         }
         e.aiTimer -= dt;
-        if (e.aiTimer <= 0 && dist < 460) {
-          e.aiTimer = 2.05;
-          const bulletSpd = 280 * (1 + Math.min(0.35, elapsedSec / 360));
+        if (e.aiTimer <= 0 && dist < 480) {
+          e.aiTimer = Math.max(1.38, 1.85 - elapsedSec / 340);
+          const bulletSpd = 305 * (1 + Math.min(0.35, elapsedSec / 260));
           host.spawnEnemyBullet(e.x, e.y, nx * bulletSpd, ny * bulletSpd, e.damage, '#00e5ff', 6);
         }
       } else if (e.archetype === 'charger' || e.archetype === 'assassin') {
@@ -584,12 +825,12 @@ export class WaveDirector {
     e.vx = nx * e.speed * speedMod;
     e.vy = ny * e.speed * speedMod;
 
-    if (e.aiTimer <= 0 && dist < 500) {
+    if (e.aiTimer <= 0 && dist < 520) {
       if (host.rng.chance(0.55)) {
         // 5-way (7-way late) fast neon spread shot
-        const halfSpread = elapsedSec >= 150 ? 3 : 2;
+        const halfSpread = elapsedSec >= 100 ? 3 : 2;
         const base = Math.atan2(ny, nx);
-        const bulletSpd = 300;
+        const bulletSpd = 325;
         for (let i = -halfSpread; i <= halfSpread; i++) {
           const ang = base + i * 0.2;
           host.spawnEnemyBullet(
@@ -602,7 +843,7 @@ export class WaveDirector {
             7,
           );
         }
-        e.aiTimer = 2.4;
+        e.aiTimer = 2.15;
       } else {
         // Dash attack
         e.aiState = 'dash';
@@ -648,10 +889,10 @@ export class WaveDirector {
       e.vy = ny * e.speed * 0.35 * speedMod;
       e.bossSpiralTimer = (e.bossSpiralTimer ?? 0) - dt;
       if (e.bossSpiralTimer <= 0) {
-        e.bossSpiralTimer = phase === 3 ? 0.11 : 0.13;
+        e.bossSpiralTimer = phase === 3 ? 0.1 : 0.12;
         e.bossSpiralAngle = (e.bossSpiralAngle ?? 0) + 0.42;
         const arms = phase === 3 ? 3 : 2;
-        const bulletSpd = phase === 3 ? 285 : 265;
+        const bulletSpd = phase === 3 ? 310 : 290;
         for (let a = 0; a < arms; a++) {
           const ang = e.bossSpiralAngle + (a / arms) * Math.PI * 2;
           host.spawnEnemyBullet(
@@ -831,14 +1072,14 @@ export class WaveDirector {
             host.spawnEnemyBullet(
               e.x,
               e.y,
-              Math.cos(ang) * 295,
-              Math.sin(ang) * 295,
+              Math.cos(ang) * 320,
+              Math.sin(ang) * 320,
               e.damage * 0.85,
               '#ff2e7a',
               8,
             );
           }
-          e.aiTimer = 2.05;
+          e.aiTimer = 1.85;
         } else if (roll < 0.7) {
           // Pattern 1B: Telegraphed Sweeping Crimson Laser
           const ang = Math.atan2(ny, nx);
@@ -1053,7 +1294,7 @@ export class WaveDirector {
       const dx = e.x - h.x;
       const dy = e.y - h.y;
       const distSq = dx * dx + dy * dy;
-      const eff = h.radius + e.radius;
+      const eff = h.radius + e.radius + (h.type === 'laser_gate' ? 12 : 0);
       if (distSq > eff * eff) continue;
 
       if (h.type === 'lava_fissure') {
@@ -1081,6 +1322,24 @@ export class WaveDirector {
         if (push > 0) {
           e.x += (dx / dist) * push;
           e.y += (dy / dist) * push;
+        }
+      } else if (h.type === 'laser_gate') {
+        // Blazing beam between twin emitter pylons along h.angle
+        const ux = Math.cos(h.angle);
+        const uy = Math.sin(h.angle);
+        const proj = Math.max(-h.radius, Math.min(h.radius, dx * ux + dy * uy));
+        const cx = h.x + ux * proj;
+        const cy = h.y + uy * proj;
+        const segDist = Math.hypot(e.x - cx, e.y - cy);
+        if (segDist <= 10 + e.radius && (e.phaseInvulnTimer ?? 0) <= 0) {
+          const shieldFactor = (e.entranceShieldTimer ?? 0) > 0 ? 0.1 : 1;
+          const dps = e.isBoss
+            ? Math.min(95, e.maxHp * 0.02)
+            : e.isElite
+              ? Math.min(115, e.maxHp * 0.06)
+              : Math.max(36, e.maxHp * 0.42);
+          this.applyEnvDamageToEnemy(host, e, dps * shieldFactor * dt);
+          e.hitFlash = Math.max(e.hitFlash, 0.05);
         }
       }
     }
