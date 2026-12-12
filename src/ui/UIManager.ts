@@ -1866,14 +1866,26 @@ export class UIManager {
     });
 
     const odBtn = this.hudRefs.overdriveBtn;
-    odBtn.addEventListener('pointerdown', (e) => {
+    const handleOverdriveTap = (e: Event) => {
       e.stopPropagation();
       e.preventDefault();
-      this.overdriveTipDismissed = true;
-      if (this.hudRefs) {
-        this.hudRefs.overdriveTip.style.display = 'none';
+      if (this.engine.triggerOverdrive()) {
+        this.overdriveTipDismissed = true;
+        if (this.hudRefs) {
+          this.hudRefs.overdriveTip.style.display = 'none';
+        }
       }
-      this.engine.triggerOverdrive();
+    };
+    odBtn.addEventListener('pointerdown', handleOverdriveTap);
+    odBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (this.engine.triggerOverdrive()) {
+        this.overdriveTipDismissed = true;
+        if (this.hudRefs) {
+          this.hudRefs.overdriveTip.style.display = 'none';
+        }
+      }
     });
   }
 
@@ -2095,10 +2107,10 @@ export class UIManager {
       this.lastComboSeen = 0;
     }
 
-    // Overdrive button + first-time 100% pulsing tooltip
-    const odPct = Math.max(0, Math.min(100, snap.overdriveCharge * 100));
+    // Overdrive button + first-time 100% pulsing tooltip (snap.overdriveCharge is 0..100)
+    const odPct = Math.max(0, Math.min(100, snap.overdriveCharge));
     r.overdriveBtn.style.setProperty('--od-pct', odPct.toFixed(1));
-    const isReady = !snap.overdriveActive && snap.overdriveCharge >= 0.999;
+    const isReady = !snap.overdriveActive && odPct >= 100;
     r.overdriveBtn.classList.toggle('ready', isReady);
     r.overdriveBtn.classList.toggle('active', snap.overdriveActive);
 

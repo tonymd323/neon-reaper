@@ -1530,7 +1530,7 @@ export class GameEngine {
       combo: this.feel.combo,
       maxCombo: this.feel.maxCombo,
       comboTimerRatio: this.feel.getComboRatio(),
-      overdriveCharge: Math.min(100, Math.round(this.player.overdriveCharge)),
+      overdriveCharge: Math.min(100, Math.floor(this.player.overdriveCharge)),
       overdriveActive: this.player.overdriveActive,
       overdriveRemainingSec: Math.max(0, Math.round(this.player.overdriveTimer * 10) / 10),
       characterId: this.player.characterId,
