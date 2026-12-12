@@ -2384,7 +2384,7 @@ export class UIManager {
       <div class="modal-backdrop" data-chest-backdrop="1">
         <div class="modal-card chest-modal-card">
           <div class="modal-head">
-            <div class="modal-title" style="color:var(--neon-gold);">🎁 空投 ${reward.slotCount}连抽</div>
+            <div class="modal-title" id="chest-modal-title" style="color:var(--neon-gold);">🎁 空投 ${reward.slotCount}连抽</div>
             <span class="rarity-badge rarity-legendary mono">🪙 +${formatNumber(reward.totalGold)}</span>
           </div>
 
@@ -2559,6 +2559,15 @@ export class UIManager {
 
     const skipBtn = this.modalLayer.querySelector<HTMLButtonElement>('#chest-skip-btn');
     const claimBtn = this.modalLayer.querySelector<HTMLButtonElement>('#chest-claim-btn');
+    const grid = this.modalLayer.querySelector<HTMLElement>('#roulette-grid');
+    const titleEl = this.modalLayer.querySelector<HTMLElement>('#chest-modal-title');
+    if (grid) {
+      grid.style.display = 'none';
+    }
+    if (titleEl) {
+      const count = Math.max(1, reward.items.length);
+      titleEl.textContent = `🎁 已获得全部 ${count} 件战利品`;
+    }
     if (skipBtn) {
       skipBtn.disabled = true;
       skipBtn.style.display = 'none';

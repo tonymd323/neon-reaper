@@ -1279,7 +1279,7 @@ export class GameEngine {
     const luck = this.stats.magicFindPct;
     const roll = this.rng.next();
     const slotCount: 1 | 3 | 5 =
-      roll < 0.09 + luck * 0.08 ? 5 : roll < 0.34 + luck * 0.12 ? 3 : 1;
+      roll < 0.20 + luck * 0.12 ? 5 : roll < 0.92 + luck * 0.05 ? 3 : 1;
 
     const items: ChestRewardItem[] = [];
     let totalGold = 0;
