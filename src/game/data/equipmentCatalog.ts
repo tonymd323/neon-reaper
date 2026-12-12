@@ -64,7 +64,7 @@ export const RARITIES: Record<RarityId, RarityDefinition> = {
     statMultiplier: 1.0,
     salvageCores: 2,
     salvageGold: 25,
-    reforgeGoldCost: 60,
+    reforgeGoldCost: 80,
     reforgeCoreCost: 2,
     setChance: 0.12,
   },
@@ -75,10 +75,10 @@ export const RARITIES: Record<RarityId, RarityDefinition> = {
     glowColor: 'rgba(52, 211, 153, 0.45)',
     order: 1,
     affixCount: 2,
-    statMultiplier: 1.28,
+    statMultiplier: 1.22,
     salvageCores: 5,
-    salvageGold: 55,
-    reforgeGoldCost: 110,
+    salvageGold: 50,
+    reforgeGoldCost: 140,
     reforgeCoreCost: 4,
     setChance: 0.25,
   },
@@ -89,10 +89,10 @@ export const RARITIES: Record<RarityId, RarityDefinition> = {
     glowColor: 'rgba(56, 189, 248, 0.55)',
     order: 2,
     affixCount: 2,
-    statMultiplier: 1.62,
-    salvageCores: 12,
-    salvageGold: 110,
-    reforgeGoldCost: 180,
+    statMultiplier: 1.48,
+    salvageCores: 10,
+    salvageGold: 100,
+    reforgeGoldCost: 220,
     reforgeCoreCost: 8,
     setChance: 0.45,
   },
@@ -103,11 +103,11 @@ export const RARITIES: Record<RarityId, RarityDefinition> = {
     glowColor: 'rgba(192, 132, 252, 0.65)',
     order: 3,
     affixCount: 3,
-    statMultiplier: 2.05,
-    salvageCores: 28,
+    statMultiplier: 1.82,
+    salvageCores: 22,
     salvageGold: 220,
-    reforgeGoldCost: 280,
-    reforgeCoreCost: 14,
+    reforgeGoldCost: 480,
+    reforgeCoreCost: 16,
     setChance: 0.72,
   },
   legendary: {
@@ -117,11 +117,11 @@ export const RARITIES: Record<RarityId, RarityDefinition> = {
     glowColor: 'rgba(251, 191, 36, 0.78)',
     order: 4,
     affixCount: 3,
-    statMultiplier: 2.55,
-    salvageCores: 65,
+    statMultiplier: 2.25,
+    salvageCores: 45,
     salvageGold: 480,
-    reforgeGoldCost: 420,
-    reforgeCoreCost: 22,
+    reforgeGoldCost: 950,
+    reforgeCoreCost: 30,
     setChance: 0.92,
   },
 };
@@ -496,10 +496,10 @@ export const GEAR_SETS: Record<GearSetId, GearSetDefinition> = {
 
 export const GEAR_SET_IDS: GearSetId[] = ['phantom', 'thunder', 'nova', 'void'];
 
-export const FORGE_SINGLE_COST = 240;
+export const FORGE_SINGLE_COST = 550;
 export const FORGE_MULTI_COUNT = 5;
-export const FORGE_MULTI_COST = 1080;
-export const FORGE_PITY_THRESHOLD = 5;
+export const FORGE_MULTI_COST = 2400;
+export const FORGE_PITY_THRESHOLD = 10;
 
 export function formatAffixValue(id: AffixId, value: number): string {
   const def = AFFIXES[id];

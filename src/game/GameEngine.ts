@@ -204,6 +204,9 @@ export class GameEngine {
   private inRunDroppedGear: GearItem[] = [];
   private pendingUpgrades: UpgradeChoice[] = [];
   private pendingLevelUps = 0;
+  private upgradeModalCooldown = 0;
+  private deferLevelUpModal = false;
+  private limitBreakAutoCursor = 0;
   private pendingChest: ChestReward | null = null;
   private lastRunSummary: RunSummary | null = null;
 
@@ -526,6 +529,9 @@ export class GameEngine {
     this.inRunDroppedGear = [];
     this.pendingUpgrades = [];
     this.pendingLevelUps = 0;
+    this.upgradeModalCooldown = 0;
+    this.deferLevelUpModal = false;
+    this.limitBreakAutoCursor = 0;
     this.pendingChest = null;
     this.lastRunSummary = null;
 
@@ -560,7 +566,7 @@ export class GameEngine {
 
     this.setState('playing');
     this.showBanner(
-      `${BIOMES[this.stageConfig.biome].name} · ${this.stageConfig.mode === 'endless' ? '无尽冲榜' : `Tier ${this.stageConfig.tier}`}`,
+      `${BIOMES[this.stageConfig.biome].name} · ${this.stageConfig.mode === 'endless' ? '无尽冲榜' : `Tier ${this.stageConfig.tier}${this.stageConfig.tierName ? ` ${this.stageConfig.tierName}` : ''}`}`,
     );
     this.emitHudSnapshot();
 
@@ -633,7 +639,16 @@ export class GameEngine {
       }
     } else if (choice.kind === 'consumable') {
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + this.player.maxHp * 0.35);
-      this.goldEarned += 80;
+      this.goldEarned += Math.round(50 * this.stats.goldMult);
+    }
+
+    // Smart Multi-Level Batching: automatically apply any banked extra levels
+    // right away instead of chaining back-to-back modals!
+    const bankedCount = this.pendingLevelUps;
+    let bankedLabels: string[] = [];
+    if (bankedCount > 0) {
+      bankedLabels = this.autoApplyBankedLevels(bankedCount);
+      this.pendingLevelUps = 0;
     }
 
     const prevMaxHp = this.player.maxHp;
@@ -643,17 +658,77 @@ export class GameEngine {
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + (this.player.maxHp - prevMaxHp));
     }
 
-    this.pendingUpgrades = [];
-
-    if (this.pendingLevelUps > 0) {
-      this.pendingLevelUps -= 1;
-      this.openLevelUpModal();
-    } else {
-      this.setState('playing');
-      this.emitHudSnapshot();
+    if (bankedCount > 0 && bankedLabels.length > 0) {
+      const preview = bankedLabels.slice(0, 3).join(' · ');
+      const suffix = bankedLabels.length > 3 ? ` 等${bankedLabels.length}项` : '';
+      this.showBanner(`⚡ 连升 +${bankedCount} 级强化：${preview}${suffix}`);
     }
 
+    this.pendingUpgrades = [];
+    this.upgradeModalCooldown = 3.5;
+    this.setState('playing');
+    this.emitHudSnapshot();
+
     return true;
+  }
+
+  private autoApplyBankedLevels(count: number): string[] {
+    const applied: string[] = [];
+
+    for (let i = 0; i < count; i++) {
+      // 1. Prioritize Lv.5 ready-to-evolve weapon when paired passive is owned
+      const evolvable = this.weaponSystem.getEvolvableWeapons();
+      if (evolvable.length > 0) {
+        const wid = evolvable[0];
+        this.weaponSystem.addOrUpgradeWeapon(wid, { forceEvolve: true });
+        this.audio.playEvo();
+        this.feel.triggerFlash('#ffd54f', 0.3);
+        applied.push(`超武·${WEAPONS[wid].evolvedName}`);
+        continue;
+      }
+
+      // 2. Otherwise upgrade lowest-level owned weapon (< Lv.5)
+      let lowestWeapon: { id: WeaponId; level: number } | null = null;
+      for (const w of this.weaponSystem.weapons.values()) {
+        if (w.level < 5 && (!lowestWeapon || w.level < lowestWeapon.level)) {
+          lowestWeapon = { id: w.id, level: w.level };
+        }
+      }
+      if (lowestWeapon) {
+        const upgraded = this.weaponSystem.addOrUpgradeWeapon(lowestWeapon.id);
+        applied.push(`${WEAPONS[lowestWeapon.id].name} Lv.${upgraded.level}`);
+        continue;
+      }
+
+      // 3. Otherwise upgrade lowest-level owned passive (< maxLevel)
+      let lowestPassive: { id: PassiveId; level: number } | null = null;
+      for (const [pid, lvl] of this.weaponSystem.passives) {
+        if (lvl < PASSIVES[pid].maxLevel && (!lowestPassive || lvl < lowestPassive.level)) {
+          lowestPassive = { id: pid, level: lvl };
+        }
+      }
+      if (lowestPassive) {
+        const nextLvl = this.weaponSystem.addOrUpgradePassive(lowestPassive.id);
+        applied.push(`${PASSIVES[lowestPassive.id].name} Lv.${nextLvl}`);
+        continue;
+      }
+
+      // 4. Otherwise grant Endless Limit Break bonus (+10% damage / +6% area / +4% crit)
+      const modeIdx = this.limitBreakAutoCursor % 3;
+      this.limitBreakAutoCursor += 1;
+      if (modeIdx === 0) {
+        this.runBonusDamagePct += 0.1;
+        applied.push('突破·伤害+10%');
+      } else if (modeIdx === 1) {
+        this.runBonusAreaPct += 0.06;
+        applied.push('突破·范围+6%');
+      } else {
+        this.runBonusCritRate += 0.04;
+        applied.push('突破·暴击+4%');
+      }
+    }
+
+    return applied;
   }
 
   private applyGlobalBonusAffix(affix?: UpgradeBonusAffix): void {
@@ -689,13 +764,10 @@ export class GameEngine {
   public closeChest(): void {
     if (this.state !== 'chest') return;
     this.pendingChest = null;
-    if (this.pendingLevelUps > 0) {
-      this.pendingLevelUps -= 1;
-      this.openLevelUpModal();
-    } else {
-      this.setState('playing');
-      this.emitHudSnapshot();
-    }
+    // Never chain directly into a level-up modal: give smooth uninterrupted combat first
+    this.upgradeModalCooldown = Math.max(this.upgradeModalCooldown, 2.8);
+    this.setState('playing');
+    this.emitHudSnapshot();
   }
 
   public step(realDt: number): void {
@@ -721,6 +793,10 @@ export class GameEngine {
     }
 
     this.elapsedSec += dt;
+
+    if (this.upgradeModalCooldown > 0) {
+      this.upgradeModalCooldown = Math.max(0, this.upgradeModalCooldown - dt);
+    }
 
     // Dramatic boss-kill slow-mo finish countdown
     if (this.victoryDelayTimer > 0) {
@@ -837,6 +913,16 @@ export class GameEngine {
 
     // 10. Score calculation
     this.recomputeScore();
+
+    // 10b. Open queued Level-Up modal cleanly once combat grace cooldown expires
+    if (
+      this.state === 'playing' &&
+      this.pendingLevelUps > 0 &&
+      this.upgradeModalCooldown <= 0
+    ) {
+      this.openLevelUpModal();
+      return;
+    }
 
     // 11. Throttled HUD snapshot (~15Hz)
     this.hudAccum += clampedDt;
@@ -1225,7 +1311,7 @@ export class GameEngine {
       }
 
       // Fallback: Big Gold jackpot + Heal
-      const gold = Math.round(this.rng.int(90, 180) * this.stats.goldMult);
+      const gold = Math.round(this.rng.int(55, 110) * this.stats.goldMult);
       totalGold += gold;
       this.goldEarned += gold;
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + this.player.maxHp * 0.2);
@@ -1239,7 +1325,7 @@ export class GameEngine {
       });
     }
 
-    const bonusGold = Math.round(slotCount * 45 * this.stats.goldMult);
+    const bonusGold = Math.round(slotCount * 28 * this.stats.goldMult);
     totalGold += bonusGold;
     this.goldEarned += bonusGold;
 
@@ -1387,6 +1473,7 @@ export class GameEngine {
       level: this.player.level,
       xp: Math.round(this.player.xp),
       xpToNext: Math.round(this.player.xpToNext),
+      pendingLevelUps: this.pendingLevelUps,
       hp: Math.max(0, Math.round(this.player.hp)),
       maxHp: Math.round(this.player.maxHp),
       shield: Math.round(this.player.shield),
@@ -1523,7 +1610,7 @@ export class GameEngine {
 
     const baseHp =
       charDef.baseStats.maxHp +
-      t.vitality * 18 +
+      t.vitality * 14 +
       g.flatHp +
       passiveMaxHp +
       this.runBonusMaxHp;
@@ -1532,7 +1619,7 @@ export class GameEngine {
     const totalCdReduction = Math.min(
       0.68,
       charDef.baseStats.cooldownPct +
-        t.haste * 0.03 +
+        t.haste * 0.025 +
         g.cooldownPct +
         passiveCd +
         mutCd +
@@ -1543,7 +1630,7 @@ export class GameEngine {
       0.5,
       1 +
         charDef.baseStats.attackPct +
-        t.might * 0.06 +
+        t.might * 0.05 +
         g.attackPct +
         passiveDmg +
         mutDmg +
@@ -1565,7 +1652,7 @@ export class GameEngine {
       critRate: Math.min(
         1,
         charDef.baseStats.critRate +
-          t.fortune * 0.025 +
+          t.fortune * 0.02 +
           g.critRate +
           passiveCritRate +
           mutCrit +
@@ -1587,9 +1674,9 @@ export class GameEngine {
         this.stageConfig.goldMultiplier * (1 + t.greed * 0.08 + g.goldGainPct),
       scoreBonusPct: t.greed * 0.08 + g.scoreBonusPct,
       overdriveChargeMult:
-        1 + t.overdrive_core * 0.1 + g.overdriveChargePct,
+        1 + t.overdrive_core * 0.08 + g.overdriveChargePct,
       magicFindPct:
-        this.stageConfig.magicFindBonus + t.fortune * 0.08 + g.magicFindPct,
+        this.stageConfig.magicFindBonus + t.fortune * 0.07 + g.magicFindPct,
       takenDamageMult: Math.max(0.5, 1 + mutTaken),
       synergyDamageMult: {
         slash: 1 + g.synergyDamagePct.slash,
@@ -1843,7 +1930,7 @@ export class GameEngine {
           'gold',
           obj.x + this.rng.range(-45, 45),
           obj.y + this.rng.range(-45, 45),
-          25,
+          15,
         );
       }
     }
@@ -2138,7 +2225,7 @@ export class GameEngine {
           'gold',
           enemy.x + this.rng.range(-48, 48),
           enemy.y + this.rng.range(-48, 48),
-          30,
+          18,
         );
       }
       if (enemy.isFinalBoss && this.stageConfig.mode === 'stage') {
@@ -2158,7 +2245,7 @@ export class GameEngine {
       this.spawnPickup(xpType, enemy.x, enemy.y, enemy.xpValue);
 
       if (this.rng.chance(enemy.goldChance)) {
-        this.spawnPickup('gold', enemy.x + this.rng.range(-10, 10), enemy.y + this.rng.range(-10, 10), 10);
+        this.spawnPickup('gold', enemy.x + this.rng.range(-10, 10), enemy.y + this.rng.range(-10, 10), 6);
       }
 
       // Rare special drops from regular mobs (halved so elites & objectives remain primary sources)
@@ -2386,68 +2473,76 @@ export class GameEngine {
     const p = this.player;
     const pickupRangeSq = this.stats.pickupRange * this.stats.pickupRange;
 
-    for (let i = this.pickups.length - 1; i >= 0; i--) {
-      const item = this.pickups[i];
-      item.age += dt;
+    this.deferLevelUpModal = true;
+    try {
+      for (let i = this.pickups.length - 1; i >= 0; i--) {
+        const item = this.pickups[i];
+        item.age += dt;
 
-      // Initial pop bounce drag
-      if (!item.magnetized) {
-        item.x += item.vx * dt;
-        item.y += item.vy * dt;
-        const drag = Math.exp(-7 * dt);
-        item.vx *= drag;
-        item.vy *= drag;
-      }
-
-      let dx = p.x - item.x;
-      let dy = p.y - item.y;
-      let distSq = dx * dx + dy * dy;
-
-      if (item.type !== 'chest' && !item.magnetized && distSq <= pickupRangeSq) {
-        item.magnetized = true;
-        item.bounceTime = 0.08; // Tiny outward recoil curve before vacuuming in!
-        const dist = Math.sqrt(distSq) || 1;
-        item.vx = -(dx / dist) * 140;
-        item.vy = -(dy / dist) * 140;
-      }
-
-      if (item.magnetized) {
-        if (item.bounceTime > 0) {
-          item.bounceTime -= dt;
+        // Initial pop bounce drag
+        if (!item.magnetized) {
           item.x += item.vx * dt;
           item.y += item.vy * dt;
-        } else {
+          const drag = Math.exp(-7 * dt);
+          item.vx *= drag;
+          item.vy *= drag;
+        }
+
+        let dx = p.x - item.x;
+        let dy = p.y - item.y;
+        let distSq = dx * dx + dy * dy;
+
+        if (item.type !== 'chest' && !item.magnetized && distSq <= pickupRangeSq) {
+          item.magnetized = true;
+          item.bounceTime = 0.08; // Tiny outward recoil curve before vacuuming in!
           const dist = Math.sqrt(distSq) || 1;
-          const pullSpeed = 540 + Math.min(360, item.age * 160);
-          item.x += (dx / dist) * pullSpeed * dt;
-          item.y += (dy / dist) * pullSpeed * dt;
+          item.vx = -(dx / dist) * 140;
+          item.vy = -(dy / dist) * 140;
+        }
+
+        if (item.magnetized) {
+          if (item.bounceTime > 0) {
+            item.bounceTime -= dt;
+            item.x += item.vx * dt;
+            item.y += item.vy * dt;
+          } else {
+            const dist = Math.sqrt(distSq) || 1;
+            const pullSpeed = 540 + Math.min(360, item.age * 160);
+            item.x += (dx / dist) * pullSpeed * dt;
+            item.y += (dy / dist) * pullSpeed * dt;
+          }
+        }
+
+        // Hard-clamp every active pickup strictly inside arenaRadius - 40 every tick
+        const bound = this.clampToArena(item.x, item.y, 40);
+        if (bound.clamped) {
+          item.x = bound.x;
+          item.y = bound.y;
+          if (!item.magnetized) {
+            const len = Math.hypot(item.x, item.y) || 1;
+            const spd = Math.hypot(item.vx, item.vy) * 0.5;
+            item.vx = -(item.x / len) * spd;
+            item.vy = -(item.y / len) * spd;
+          }
+          dx = p.x - item.x;
+          dy = p.y - item.y;
+          distSq = dx * dx + dy * dy;
+        }
+
+        const collectDist = p.radius + item.radius + 8;
+        if (distSq <= collectDist * collectDist) {
+          this.collectPickup(item);
+          const last = this.pickups.length - 1;
+          if (i !== last) this.pickups[i] = this.pickups[last];
+          this.pickups.pop();
+          this.pickupPool.release(item);
+          if (this.state !== 'playing') {
+            break;
+          }
         }
       }
-
-      // Hard-clamp every active pickup strictly inside arenaRadius - 40 every tick
-      const bound = this.clampToArena(item.x, item.y, 40);
-      if (bound.clamped) {
-        item.x = bound.x;
-        item.y = bound.y;
-        if (!item.magnetized) {
-          const len = Math.hypot(item.x, item.y) || 1;
-          const spd = Math.hypot(item.vx, item.vy) * 0.5;
-          item.vx = -(item.x / len) * spd;
-          item.vy = -(item.y / len) * spd;
-        }
-        dx = p.x - item.x;
-        dy = p.y - item.y;
-        distSq = dx * dx + dy * dy;
-      }
-
-      const collectDist = p.radius + item.radius + 8;
-      if (distSq <= collectDist * collectDist) {
-        this.collectPickup(item);
-        const last = this.pickups.length - 1;
-        if (i !== last) this.pickups[i] = this.pickups[last];
-        this.pickups.pop();
-        this.pickupPool.release(item);
-      }
+    } finally {
+      this.deferLevelUpModal = false;
     }
   }
 
@@ -2480,10 +2575,7 @@ export class GameEngine {
       this.audio.playJackpot();
       this.feel.hapticImpact('jackpot');
       const reward = this.generateChestReward();
-      this.pendingChest = reward;
-      this.setState('chest');
-      this.emitHudSnapshot();
-      this.callbacks.onChestOpen?.(reward);
+      this.openChestModal(reward);
     }
   }
 
@@ -2560,22 +2652,41 @@ export class GameEngine {
       this.player.xpToNext = Math.round(
         14 + this.player.level * 12 + this.player.level * this.player.level * 2.4,
       );
-      if (this.state === 'playing') {
-        this.openLevelUpModal();
-      } else {
-        this.pendingLevelUps += 1;
-      }
+      this.pendingLevelUps += 1;
+    }
+    if (
+      !this.deferLevelUpModal &&
+      this.state === 'playing' &&
+      this.pendingLevelUps > 0 &&
+      this.upgradeModalCooldown <= 0
+    ) {
+      this.openLevelUpModal();
     }
   }
 
   private openLevelUpModal(): void {
+    if (this.pendingLevelUps <= 0) return;
+    this.pendingLevelUps -= 1;
+    const batchedLevels = 1 + this.pendingLevelUps;
+    this.input.reset();
     this.audio.playLevelUp();
     this.feel.triggerFlash('#00f0ff', 0.22);
     const choices = this.generateUpgradeChoices(3);
+    for (let i = 0; i < choices.length; i++) {
+      choices[i].batchedLevels = batchedLevels;
+    }
     this.pendingUpgrades = choices;
     this.setState('levelup');
     this.emitHudSnapshot();
     this.callbacks.onLevelUp?.(choices);
+  }
+
+  private openChestModal(reward: ChestReward): void {
+    this.input.reset();
+    this.pendingChest = reward;
+    this.setState('chest');
+    this.emitHudSnapshot();
+    this.callbacks.onChestOpen?.(reward);
   }
 
   private updateParticlesAndTexts(dt: number): void {

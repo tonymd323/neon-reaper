@@ -18,6 +18,81 @@ export const STAGE_DURATION_SEC = 180;
 export const ENDLESS_SHIFT_INTERVAL_SEC = 75;
 export const DEFAULT_ARENA_RADIUS = 2800;
 
+export interface TierMeta {
+  tier: number;
+  name: string;
+  enemyHp: number;
+  enemyDmg: number;
+  enemySpd: number;
+  spawnRate: number;
+  gold: number;
+  score: number;
+  magicFindBonus: number;
+}
+
+export const TIER_META: Record<number, TierMeta> = {
+  1: {
+    tier: 1,
+    name: '新兵',
+    enemyHp: 1.0,
+    enemyDmg: 1.0,
+    enemySpd: 1.0,
+    spawnRate: 1.0,
+    gold: 1.0,
+    score: 1.0,
+    magicFindBonus: 0,
+  },
+  2: {
+    tier: 2,
+    name: '精锐',
+    enemyHp: 1.65,
+    enemyDmg: 1.35,
+    enemySpd: 1.07,
+    spawnRate: 1.2,
+    gold: 1.45,
+    score: 1.45,
+    magicFindBonus: 0.15,
+  },
+  3: {
+    tier: 3,
+    name: '噩梦',
+    enemyHp: 2.7,
+    enemyDmg: 1.75,
+    enemySpd: 1.14,
+    spawnRate: 1.38,
+    gold: 2.05,
+    score: 2.05,
+    magicFindBonus: 0.35,
+  },
+  4: {
+    tier: 4,
+    name: '炼狱',
+    enemyHp: 4.3,
+    enemyDmg: 2.25,
+    enemySpd: 1.21,
+    spawnRate: 1.56,
+    gold: 2.85,
+    score: 2.85,
+    magicFindBonus: 0.6,
+  },
+  5: {
+    tier: 5,
+    name: '深渊',
+    enemyHp: 6.8,
+    enemyDmg: 2.9,
+    enemySpd: 1.28,
+    spawnRate: 1.75,
+    gold: 4.0,
+    score: 4.0,
+    magicFindBonus: 0.9,
+  },
+};
+
+export function getTierMeta(tier: number): TierMeta {
+  const clamped = Math.max(1, Math.min(5, Math.floor(tier)));
+  return TIER_META[clamped];
+}
+
 function clampPointToRadius(
   x: number,
   y: number,
@@ -416,21 +491,25 @@ export function computeStageMultipliers(
   goldMultiplier: number;
   magicFindBonus: number;
 } {
-  const clampedTier = Math.max(1, Math.min(5, tier));
-  let scoreMultiplier = 1 + (clampedTier - 1) * 0.25 + (mode === 'endless' ? 0.15 : 0);
-  let enemyHpMultiplier = 1 + (clampedTier - 1) * 0.38;
-  let enemyDamageMultiplier = 1 + (clampedTier - 1) * 0.22;
-  let enemySpeedMultiplier = 1 + (clampedTier - 1) * 0.05;
-  let spawnRateMultiplier = 1 + (clampedTier - 1) * 0.14;
-  let goldMultiplier = 1 + (clampedTier - 1) * 0.2;
-  let magicFindBonus = (clampedTier - 1) * 0.15;
+  const clampedTier = Math.max(1, Math.min(5, Math.floor(tier)));
+  const tierMeta = mode === 'endless' ? getTierMeta(1) : getTierMeta(clampedTier);
+
+  let scoreMultiplier = tierMeta.score + (mode === 'endless' ? 0.15 : 0);
+  let enemyHpMultiplier = tierMeta.enemyHp;
+  let enemyDamageMultiplier = tierMeta.enemyDmg;
+  let enemySpeedMultiplier = tierMeta.enemySpd;
+  let spawnRateMultiplier = tierMeta.spawnRate;
+  let goldMultiplier = tierMeta.gold;
+  let magicFindBonus = tierMeta.magicFindBonus + (mode === 'endless' ? 0.05 : 0);
 
   if (mode === 'endless' && biomeShiftCount > 0) {
-    scoreMultiplier += biomeShiftCount * 0.2;
-    enemyHpMultiplier *= Math.pow(1.28, biomeShiftCount);
-    enemyDamageMultiplier *= Math.pow(1.12, biomeShiftCount);
+    scoreMultiplier += biomeShiftCount * 0.28;
+    enemyHpMultiplier *= Math.pow(1.34, biomeShiftCount);
+    enemyDamageMultiplier *= Math.pow(1.15, biomeShiftCount);
+    enemySpeedMultiplier *= 1 + biomeShiftCount * 0.035;
     spawnRateMultiplier *= 1 + biomeShiftCount * 0.12;
-    magicFindBonus += biomeShiftCount * 0.1;
+    goldMultiplier *= 1 + biomeShiftCount * 0.25;
+    magicFindBonus += biomeShiftCount * 0.12;
   }
 
   for (const id of mutators) {
@@ -462,6 +541,7 @@ export function generateStageConfig(
 ): StageConfig {
   const mode: GameMode = options.mode ?? 'stage';
   const tier = Math.max(1, Math.min(5, Math.floor(options.tier ?? 1)));
+  const tierMeta = getTierMeta(tier);
   const seed = (options.seed?.trim().toUpperCase() || rerollStageSeed()).slice(0, 24);
   const numericSeed = hashSeed(`${seed}:${mode}:${tier}`);
   const rng = new SeededRng(numericSeed);
@@ -484,6 +564,7 @@ export function generateStageConfig(
     numericSeed,
     mode,
     tier,
+    tierName: mode === 'endless' ? '无尽' : tierMeta.name,
     biome,
     mutators,
     ...mults,
@@ -608,7 +689,9 @@ export function spawnStageObjective(options: SpawnObjectiveOptions): StageObject
   const finalClamped = clampPointToRadius(chosenX, chosenY, maxObjRadius);
   const x = Math.round(finalClamped.x);
   const y = Math.round(finalClamped.y);
-  const scale = 1 + (options.tier - 1) * 0.35 + options.elapsedSec / 200;
+  const tierMeta = getTierMeta(options.tier);
+  const scale = tierMeta.enemyHp * (1 + options.elapsedSec / 220);
+  const goldScale = 1 + options.elapsedSec / 300;
 
   if (type === 'capture_beacon') {
     return {
@@ -624,8 +707,8 @@ export function spawnStageObjective(options: SpawnObjectiveOptions): StageObject
       maxTime: 32,
       completed: false,
       failed: false,
-      rewardScore: Math.round(1200 * scale),
-      rewardGold: Math.round(90 * scale),
+      rewardScore: Math.round(1200 * (1 + options.elapsedSec / 200)),
+      rewardGold: Math.round(55 * goldScale),
     };
   }
 
@@ -646,8 +729,8 @@ export function spawnStageObjective(options: SpawnObjectiveOptions): StageObject
       maxHp,
       completed: false,
       failed: false,
-      rewardScore: Math.round(1500 * scale),
-      rewardGold: Math.round(120 * scale),
+      rewardScore: Math.round(1500 * (1 + options.elapsedSec / 200)),
+      rewardGold: Math.round(75 * goldScale),
     };
   }
 
@@ -667,7 +750,7 @@ export function spawnStageObjective(options: SpawnObjectiveOptions): StageObject
     maxHp: runnerHp,
     completed: false,
     failed: false,
-    rewardScore: Math.round(1800 * scale),
-    rewardGold: Math.round(160 * scale),
+    rewardScore: Math.round(1800 * (1 + options.elapsedSec / 200)),
+    rewardGold: Math.round(100 * goldScale),
   };
 }

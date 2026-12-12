@@ -69,13 +69,14 @@ export function rollRarity(
   minRarity?: RarityId,
 ): RarityId {
   const clampedTier = Math.max(1, Math.min(8, tier));
+  const t = clampedTier - 1; // 0 at T1 .. 4 at T5 .. 7 at deep Endless
   const mf = Math.max(0, magicFindPct);
   const weights: Record<RarityId, number> = {
-    common: Math.max(4, 48 - clampedTier * 7 - mf * 18),
-    uncommon: Math.max(10, 32 - clampedTier * 2 - mf * 6),
-    rare: 14 + clampedTier * 4 + mf * 10,
-    epic: 4.5 + clampedTier * 3.5 + mf * 11,
-    legendary: 1.2 + clampedTier * 1.8 + mf * 7.5,
+    common: Math.max(4, 52 - t * 10 - mf * 16),
+    uncommon: Math.max(10, 34 - t * 3.5 - mf * 6),
+    rare: 13 + t * 4.5 + mf * 9,
+    epic: 3.5 + t * 4.2 + t * t * 0.65 + mf * 10,
+    legendary: 0.7 + t * 1.6 + t * t * 0.55 + mf * 6.5,
   };
 
   const minOrder = minRarity ? RARITIES[minRarity].order : 0;

@@ -538,6 +538,59 @@ button:disabled {
   box-shadow: 0 0 12px rgba(255, 212, 59, 0.28);
 }
 
+.tier-preview-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: rgba(10, 16, 36, 0.9);
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.tier-preview-pill[data-tier="2"] {
+  border-color: rgba(45, 255, 146, 0.36);
+}
+.tier-preview-pill[data-tier="3"] {
+  border-color: rgba(255, 212, 59, 0.44);
+}
+.tier-preview-pill[data-tier="4"] {
+  border-color: rgba(255, 122, 41, 0.52);
+}
+.tier-preview-pill[data-tier="5"] {
+  border-color: rgba(255, 42, 133, 0.62);
+  background: linear-gradient(90deg, rgba(46, 10, 28, 0.88), rgba(14, 14, 34, 0.92));
+}
+.tier-preview-name {
+  font-weight: 900;
+  color: var(--neon-cyan);
+}
+.tier-preview-pill[data-tier="2"] .tier-preview-name {
+  color: var(--neon-green);
+}
+.tier-preview-pill[data-tier="3"] .tier-preview-name {
+  color: var(--neon-gold);
+}
+.tier-preview-pill[data-tier="4"] .tier-preview-name {
+  color: var(--neon-orange);
+}
+.tier-preview-pill[data-tier="5"] .tier-preview-name {
+  color: #ff5fa2;
+}
+.tier-preview-stat {
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+.tier-preview-reward {
+  color: var(--neon-gold);
+  font-weight: 800;
+  font-size: 10.5px;
+}
+
 /* Compact Stage Preview Strip */
 .stage-strip {
   padding: 9px 11px;
@@ -1009,6 +1062,25 @@ button:disabled {
   border-color: var(--neon-cyan);
 }
 
+.pity-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 7px;
+  border-radius: 7px;
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--text-secondary);
+  background: rgba(14, 22, 44, 0.88);
+  border: 1px solid rgba(196, 94, 255, 0.32);
+  white-space: nowrap;
+}
+.pity-pill.near {
+  color: var(--neon-gold);
+  background: rgba(255, 184, 0, 0.16);
+  border-color: rgba(255, 212, 59, 0.65);
+  box-shadow: 0 0 10px rgba(255, 184, 0, 0.28);
+}
+
 .inventory-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1078,6 +1150,37 @@ button:disabled {
 /* ==========================================================================
    Talent Shop (Compact 2-Column Icon Grid)
    ========================================================================== */
+
+.talent-summary-bar {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: rgba(10, 17, 36, 0.9);
+  border: 1px solid rgba(0, 240, 255, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.talent-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--text-secondary);
+}
+.talent-summary-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(110, 165, 255, 0.16);
+  overflow: hidden;
+}
+.talent-summary-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--neon-cyan), var(--neon-purple), var(--neon-gold));
+  box-shadow: 0 0 10px rgba(0, 240, 255, 0.5);
+  transition: width 0.25s ease;
+}
 
 .talent-grid {
   display: grid;
@@ -1166,7 +1269,7 @@ button:disabled {
 
 .hud-xp-wrap {
   position: relative;
-  height: 16px;
+  height: 18px;
   width: 100%;
   background: rgba(4, 8, 20, 0.85);
   border-bottom: 1px solid rgba(0, 240, 255, 0.35);
@@ -1189,6 +1292,27 @@ button:disabled {
   font-weight: 800;
   color: #fff;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+.hud-level-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.hud-pending-lv-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 14px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 900;
+  line-height: 1;
+  color: #1c1000;
+  background: linear-gradient(135deg, #ffe259, #ffa751);
+  border: 1px solid #fff5cc;
+  box-shadow: 0 0 10px rgba(255, 212, 59, 0.85);
+  text-shadow: none;
+  animation: pendingLvPulse 0.9s ease-in-out infinite alternate;
 }
 
 .hud-top-bar {
@@ -1923,10 +2047,30 @@ button:disabled {
 }
 
 /* Level-Up 3-Choice Cards (0.5-Second Instant Decision) */
+.levelup-batch-pill {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(255, 212, 59, 0.24), rgba(255, 122, 41, 0.2));
+  border: 1px solid rgba(255, 212, 59, 0.78);
+  color: #fff5c2;
+  font-size: 11.5px;
+  font-weight: 900;
+  text-align: center;
+  line-height: 1.3;
+  box-shadow: 0 0 16px rgba(255, 184, 0, 0.28);
+  flex-shrink: 0;
+}
+
 .upgrade-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-width: none;
+}
+.upgrade-list::-webkit-scrollbar {
+  display: none;
 }
 
 .upgrade-card {
@@ -2108,13 +2252,48 @@ button:disabled {
 
 /* Supply Chest Roulette */
 .chest-modal-card {
+  max-height: 86dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   border-color: rgba(255, 212, 59, 0.72);
   box-shadow: 0 0 42px rgba(255, 184, 0, 0.28), 0 20px 50px rgba(0, 0, 0, 0.9);
+}
+.chest-modal-card .roulette-grid {
+  flex-shrink: 0;
+}
+.chest-modal-card .modal-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.chest-modal-card .action-row {
+  flex-shrink: 0;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding-top: 2px;
+}
+.chest-claim-ready {
+  grid-column: 1 / -1;
+  width: 100%;
+  padding: 11px 16px;
+  font-size: 14.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  background: linear-gradient(135deg, rgba(255, 212, 59, 0.42), rgba(255, 138, 30, 0.38));
+  border-color: rgba(255, 224, 102, 0.96);
+  color: #fffbe6;
+  box-shadow:
+    0 0 22px rgba(255, 212, 59, 0.52),
+    inset 0 0 12px rgba(255, 240, 160, 0.24);
+  animation: chestClaimPulse 1.3s ease-in-out infinite alternate;
 }
 .roulette-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
+  flex-shrink: 0;
 }
 .roulette-cell {
   aspect-ratio: 1;
@@ -2128,6 +2307,19 @@ button:disabled {
   gap: 2px;
   font-size: 20px;
   transition: transform 0.08s ease, box-shadow 0.08s ease, border-color 0.08s ease;
+}
+@media (max-height: 700px) {
+  .chest-modal-card {
+    gap: 7px;
+    padding: 11px;
+  }
+  .chest-modal-card .roulette-grid {
+    gap: 5px;
+  }
+  .chest-modal-card .roulette-cell {
+    aspect-ratio: 1.2;
+    font-size: 17px;
+  }
 }
 .roulette-cell small {
   font-size: 9px;
@@ -2679,5 +2871,25 @@ button:disabled {
   }
   100% {
     transform: scale(1.08);
+  }
+}
+
+@keyframes pendingLvPulse {
+  0% {
+    box-shadow: 0 0 6px rgba(255, 212, 59, 0.55);
+    filter: brightness(0.96);
+  }
+  100% {
+    box-shadow: 0 0 14px rgba(255, 224, 102, 0.95);
+    filter: brightness(1.1);
+  }
+}
+
+@keyframes chestClaimPulse {
+  0% {
+    box-shadow: 0 0 18px rgba(255, 212, 59, 0.42), inset 0 0 10px rgba(255, 240, 160, 0.2);
+  }
+  100% {
+    box-shadow: 0 0 30px rgba(255, 224, 102, 0.8), inset 0 0 16px rgba(255, 245, 190, 0.32);
   }
 }

@@ -398,7 +398,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDefinition> = {
     ultimateName: '电磁穹顶',
     ultimateDescription: '5s 环身雷暴 · 电磁暴伤×2',
     ultimateDurationSec: 5.0,
-    unlockCost: 600,
+    unlockCost: 1800,
     baseStats: {
       maxHp: 110,
       moveSpeed: 228,
@@ -422,7 +422,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDefinition> = {
     ultimateName: '轨道核打击',
     ultimateDescription: '5s 护盾 · 全屏轨道核爆',
     ultimateDurationSec: 5.0,
-    unlockCost: 1200,
+    unlockCost: 3600,
     baseStats: {
       maxHp: 165,
       moveSpeed: 196,
@@ -605,9 +605,9 @@ export const TALENTS: Record<TalentId, TalentDefinition> = {
     color: '#ff5252',
     description: '武器攻击力',
     maxLevel: 10,
-    baseCost: 120,
-    costStep: 90,
-    perLevelLabel: '攻 +6%',
+    baseCost: 220,
+    costStep: 140,
+    perLevelLabel: '攻 +5%',
   },
   vitality: {
     id: 'vitality',
@@ -616,9 +616,9 @@ export const TALENTS: Record<TalentId, TalentDefinition> = {
     color: '#69f0ae',
     description: '生命与护甲',
     maxLevel: 10,
-    baseCost: 110,
-    costStep: 85,
-    perLevelLabel: '血+18 · 甲+0.5',
+    baseCost: 200,
+    costStep: 130,
+    perLevelLabel: '血+14 · 甲+0.5',
   },
   haste: {
     id: 'haste',
@@ -627,9 +627,9 @@ export const TALENTS: Record<TalentId, TalentDefinition> = {
     color: '#00f0ff',
     description: '冷却缩减',
     maxLevel: 8,
-    baseCost: 150,
-    costStep: 120,
-    perLevelLabel: '冷却 -3%',
+    baseCost: 240,
+    costStep: 150,
+    perLevelLabel: '冷却 -2.5%',
   },
   greed: {
     id: 'greed',
@@ -638,8 +638,8 @@ export const TALENTS: Record<TalentId, TalentDefinition> = {
     color: '#ffd54f',
     description: '金币与积分',
     maxLevel: 10,
-    baseCost: 130,
-    costStep: 100,
+    baseCost: 260,
+    costStep: 170,
     perLevelLabel: '金/分 +8%',
   },
   fortune: {
@@ -649,9 +649,9 @@ export const TALENTS: Record<TalentId, TalentDefinition> = {
     color: '#b44cff',
     description: '暴击与掉宝',
     maxLevel: 8,
-    baseCost: 150,
-    costStep: 115,
-    perLevelLabel: '暴+2.5% · 宝+8%',
+    baseCost: 250,
+    costStep: 160,
+    perLevelLabel: '暴+2% · 宝+7%',
   },
   overdrive_core: {
     id: 'overdrive_core',
@@ -660,9 +660,9 @@ export const TALENTS: Record<TalentId, TalentDefinition> = {
     color: '#ff8a1e',
     description: '移速与大招',
     maxLevel: 8,
-    baseCost: 140,
-    costStep: 110,
-    perLevelLabel: '速+3% · 充+10%',
+    baseCost: 210,
+    costStep: 130,
+    perLevelLabel: '速+3% · 充+8%',
   },
 };
 
@@ -671,7 +671,9 @@ export const TALENT_IDS: TalentId[] = Object.keys(TALENTS) as TalentId[];
 
 export function getTalentCost(id: TalentId, currentLevel: number): number {
   const def = TALENTS[id];
-  return Math.round(def.baseCost + currentLevel * def.costStep + currentLevel * currentLevel * 18);
+  return Math.round(
+    def.baseCost * Math.pow(1.48, currentLevel) + def.costStep * currentLevel,
+  );
 }
 
 export const ENEMIES: Record<EnemyArchetypeId, EnemyDefinition> = {

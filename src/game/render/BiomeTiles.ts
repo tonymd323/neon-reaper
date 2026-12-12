@@ -193,7 +193,7 @@ function paintNeonRuinsTile(ctx: CanvasRenderingContext2D, S: number): void {
     }
   }
 
-  // 2x2 beveled floor armor plates (128x128 each)
+  // 2x2 beveled floor armor plates (128x128 each) with multi-tone material contrast
   const plate = S / 2;
   for (let gx = 0; gx < 2; gx++) {
     for (let gy = 0; gy < 2; gy++) {
@@ -201,17 +201,21 @@ function paintNeonRuinsTile(ctx: CanvasRenderingContext2D, S: number): void {
       const py = gy * plate;
       const shadeShift = (gx + gy) % 2 === 0 ? 1 : 0;
 
-      // Plate metallic subtle gradient
+      // Plate metallic multi-tone gradient (deep gunmetal vs slightly cooler titanium-slate)
       const pg = ctx.createLinearGradient(px, py, px + plate, py + plate);
-      pg.addColorStop(0, shadeShift ? '#0e152b' : '#0c1326');
-      pg.addColorStop(0.5, shadeShift ? '#0a1022' : '#090e1e');
-      pg.addColorStop(1, '#060a16');
+      pg.addColorStop(0, shadeShift ? '#101831' : '#0d1428');
+      pg.addColorStop(0.45, shadeShift ? '#0b1124' : '#090e1f');
+      pg.addColorStop(1, '#050914');
       ctx.fillStyle = pg;
       ctx.fillRect(px + 2, py + 2, plate - 4, plate - 4);
 
-      // Top-left specular metallic bevel
-      ctx.strokeStyle = 'rgba(120, 185, 245, 0.11)';
-      ctx.lineWidth = 1.2;
+      // Subtle darker inner recessed deck pocket for tactile depth contrast
+      ctx.fillStyle = shadeShift ? 'rgba(3, 6, 14, 0.28)' : 'rgba(18, 28, 54, 0.14)';
+      ctx.fillRect(px + 14, py + 14, plate - 28, plate - 28);
+
+      // Top-left specular metallic bevel (double-layered crisp catchlight)
+      ctx.strokeStyle = 'rgba(135, 195, 255, 0.13)';
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(px + 2.5, py + plate - 3);
       ctx.lineTo(px + 2.5, py + 2.5);
@@ -219,20 +223,27 @@ function paintNeonRuinsTile(ctx: CanvasRenderingContext2D, S: number): void {
       ctx.stroke();
 
       // Bottom-right dark recessed bevel
-      ctx.strokeStyle = 'rgba(2, 4, 11, 0.85)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(1, 3, 9, 0.92)';
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(px + plate - 2.5, py + 3);
       ctx.lineTo(px + plate - 2.5, py + plate - 2.5);
       ctx.lineTo(px + 3, py + plate - 2.5);
       ctx.stroke();
 
-      // Inner sub-panel chamfered seam
-      ctx.strokeStyle = 'rgba(24, 38, 74, 0.45)';
+      // Inner sub-panel chamfered double-bevel seam
+      ctx.strokeStyle = 'rgba(2, 5, 12, 0.72)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(px + 12.5, py + 12.5, plate - 25, plate - 25);
+      ctx.strokeStyle = 'rgba(110, 165, 230, 0.08)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(px + 12, py + 12, plate - 24, plate - 24);
+      ctx.beginPath();
+      ctx.moveTo(px + 13.5, py + plate - 13.5);
+      ctx.lineTo(px + 13.5, py + 13.5);
+      ctx.lineTo(px + plate - 13.5, py + 13.5);
+      ctx.stroke();
 
-      // Corner hex bolts (4 corners)
+      // Corner hex bolts with recessed mounting sockets (4 corners)
       const boltOffsets: Array<[number, number]> = [
         [px + 8, py + 8],
         [px + plate - 8, py + 8],
@@ -240,16 +251,39 @@ function paintNeonRuinsTile(ctx: CanvasRenderingContext2D, S: number): void {
         [px + plate - 8, py + plate - 8],
       ];
       for (const [bx, by] of boltOffsets) {
-        ctx.fillStyle = '#040711';
+        ctx.fillStyle = '#03060e';
         ctx.beginPath();
-        ctx.arc(bx, by, 2.3, 0, Math.PI * 2);
+        ctx.arc(bx, by, 2.7, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = 'rgba(115, 160, 215, 0.28)';
+        ctx.fillStyle = 'rgba(135, 185, 240, 0.3)';
         ctx.beginPath();
-        ctx.arc(bx - 0.5, by - 0.5, 1.1, 0, Math.PI * 2);
+        ctx.arc(bx - 0.5, by - 0.5, 1.15, 0, Math.PI * 2);
         ctx.fill();
       }
     }
+  }
+
+  // Subtle grime, oil-stain & weathered industrial wear pockets (seamless wrapped)
+  const grimeSpots: Array<[number, number, number, number]> = [
+    [34, 118, 38, 0.34],
+    [132, 134, 46, 0.36],
+    [224, 24, 34, 0.28],
+    [98, 224, 42, 0.32],
+  ];
+  for (const [gx, gy, gr, ga] of grimeSpots) {
+    drawWrapped(ctx, (ox, oy) => {
+      const cx = gx + ox;
+      const cy = gy + oy;
+      if (cx + gr < 0 || cx - gr > S || cy + gr < 0 || cy - gr > S) return;
+      const gg = ctx.createRadialGradient(cx, cy, 2, cx, cy, gr);
+      gg.addColorStop(0, `rgba(2, 4, 10, ${ga})`);
+      gg.addColorStop(0.6, `rgba(4, 7, 15, ${ga * 0.45})`);
+      gg.addColorStop(1, 'rgba(4, 7, 15, 0)');
+      ctx.fillStyle = gg;
+      ctx.beginPath();
+      ctx.arc(cx, cy, gr, 0, Math.PI * 2);
+      ctx.fill();
+    });
   }
 
   // Deep seam channels along major boundaries
@@ -488,25 +522,62 @@ function paintPlasmaReactorTile(ctx: CanvasRenderingContext2D, S: number): void 
       }
     }
 
-    // Metallic beveled rim highlights around hex holes
+    // Dark inner thickness lip (upper-left shadow) + warm molten bounce rim (bottom-right)
     gctx.globalCompositeOperation = 'source-atop';
-    gctx.lineWidth = 1.4;
     for (let r = -1; r <= rows + 1; r++) {
       for (let c = -1; c <= cols + 1; c++) {
         const cx = c * stepX + (r & 1 ? stepX * 0.5 : 0);
         const cy = r * stepY;
-        gctx.strokeStyle = 'rgba(255, 160, 110, 0.14)';
+
+        // Upper-left metallic highlight catch
+        gctx.strokeStyle = 'rgba(255, 175, 125, 0.17)';
+        gctx.lineWidth = 1.4;
         gctx.beginPath();
         for (let k = 0; k < 6; k++) {
           const ang = (k / 6) * Math.PI * 2 + Math.PI / 6;
-          const hx = cx + Math.cos(ang) * (hexR + 1.2);
-          const hy = cy + Math.sin(ang) * (hexR + 1.2);
+          const hx = cx + Math.cos(ang) * (hexR + 1.2) - 0.5;
+          const hy = cy + Math.sin(ang) * (hexR + 1.2) - 0.5;
+          if (k === 0) gctx.moveTo(hx, hy);
+          else gctx.lineTo(hx, hy);
+        }
+        gctx.closePath();
+        gctx.stroke();
+
+        // Deep iron bevel edge
+        gctx.strokeStyle = 'rgba(6, 2, 4, 0.72)';
+        gctx.lineWidth = 1.2;
+        gctx.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const ang = (k / 6) * Math.PI * 2 + Math.PI / 6;
+          const hx = cx + Math.cos(ang) * (hexR + 2.4) + 0.6;
+          const hy = cy + Math.sin(ang) * (hexR + 2.4) + 0.6;
           if (k === 0) gctx.moveTo(hx, hy);
           else gctx.lineTo(hx, hy);
         }
         gctx.closePath();
         gctx.stroke();
       }
+    }
+
+    // Subtle soot & heat-blued patina contrast pockets on the steel grate
+    const sootSpots: Array<[number, number, number]> = [
+      [54, 184, 48],
+      [204, 72, 44],
+      [196, 212, 38],
+    ];
+    for (const [sx, sy, sr] of sootSpots) {
+      drawWrapped(gctx, (ox, oy) => {
+        const cx = sx + ox;
+        const cy = sy + oy;
+        if (cx + sr < 0 || cx - sr > S || cy + sr < 0 || cy - sr > S) return;
+        const sg = gctx.createRadialGradient(cx, cy, 4, cx, cy, sr);
+        sg.addColorStop(0, 'rgba(6, 2, 4, 0.52)');
+        sg.addColorStop(1, 'rgba(6, 2, 4, 0)');
+        gctx.fillStyle = sg;
+        gctx.beginPath();
+        gctx.arc(cx, cy, sr, 0, Math.PI * 2);
+        gctx.fill();
+      });
     }
 
     ctx.drawImage(grate, 0, 0);
@@ -718,11 +789,11 @@ function paintCryoDatastreamTile(ctx: CanvasRenderingContext2D, S: number): void
         pts.push([cx + Math.cos(ang) * rX, cy + Math.sin(ang) * rY]);
       }
 
-      // Translucent frosted ice fill
+      // Translucent frosted ice fill with deeper glacial contrast pockets
       const fg = ctx.createLinearGradient(cx - rX, cy - rY, cx + rX, cy + rY);
-      fg.addColorStop(0, `rgba(148, 230, 255, ${0.065 + hVal * 0.045})`);
-      fg.addColorStop(0.5, `rgba(22, 74, 126, ${0.14 + hVal * 0.06})`);
-      fg.addColorStop(1, 'rgba(6, 22, 46, 0.24)');
+      fg.addColorStop(0, `rgba(155, 234, 255, ${0.068 + hVal * 0.052})`);
+      fg.addColorStop(0.5, `rgba(20, 70, 124, ${0.14 + hVal * 0.07})`);
+      fg.addColorStop(1, `rgba(3, 14, 34, ${0.28 + (1 - hVal) * 0.14})`);
 
       ctx.beginPath();
       ctx.moveTo(pts[0][0], pts[0][1]);
@@ -737,16 +808,45 @@ function paintCryoDatastreamTile(ctx: CanvasRenderingContext2D, S: number): void
       ctx.lineTo(pts[3][0], pts[3][1]);
       ctx.lineTo(pts[4][0], pts[4][1]);
       ctx.closePath();
-      ctx.fillStyle = `rgba(190, 245, 255, ${0.04 + hVal * 0.04})`;
+      ctx.fillStyle = `rgba(200, 248, 255, ${0.045 + hVal * 0.045})`;
       ctx.fill();
 
-      // Crisp frosted crystalline edge seam
-      ctx.strokeStyle = 'rgba(125, 226, 255, 0.16)';
-      ctx.lineWidth = 1.1;
+      // Subtle opposing dark glacial shadow facet (adds crisp 3D crystalline depth)
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(pts[0][0], pts[0][1]);
+      ctx.lineTo(pts[1][0], pts[1][1]);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(2, 10, 26, ${0.14 + (1 - hVal) * 0.12})`;
+      ctx.fill();
+
+      // Internal glacial striation micro-line & trapped micro-bubble
+      if (hVal > 0.42) {
+        ctx.strokeStyle = 'rgba(185, 244, 255, 0.09)';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(cx - 10, cy - 8);
+        ctx.lineTo(cx + 12, cy + 4);
+        ctx.stroke();
+      }
+      if (hVal > 0.62) {
+        ctx.fillStyle = 'rgba(215, 250, 255, 0.18)';
+        ctx.beginPath();
+        ctx.arc(cx + 6, cy - 7, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Crisp frosted crystalline edge seam + dark recessed sub-seam
+      ctx.strokeStyle = 'rgba(2, 10, 22, 0.42)';
+      ctx.lineWidth = 2.0;
       ctx.beginPath();
       ctx.moveTo(pts[0][0], pts[0][1]);
       for (let k = 1; k < 6; k++) ctx.lineTo(pts[k][0], pts[k][1]);
       ctx.closePath();
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(135, 230, 255, 0.18)';
+      ctx.lineWidth = 1.0;
       ctx.stroke();
     }
   }
@@ -831,16 +931,52 @@ function paintVoidSingularityTile(ctx: CanvasRenderingContext2D, S: number): voi
     });
   }
 
-  // Dark obsidian slate subtle tile grid seams
-  ctx.strokeStyle = 'rgba(139, 92, 246, 0.08)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(0.5, 0.5, S - 1, S - 1);
+  // Dark carved obsidian slate slabs with subtle beveled contrast pockets
+  const slab = S / 2;
+  for (let gx = 0; gx < 2; gx++) {
+    for (let gy = 0; gy < 2; gy++) {
+      const px = gx * slab;
+      const py = gy * slab;
+      const alt = (gx + gy) % 2 === 0;
+      const sg = ctx.createLinearGradient(px, py, px + slab, py + slab);
+      sg.addColorStop(0, alt ? 'rgba(28, 15, 52, 0.26)' : 'rgba(18, 10, 36, 0.22)');
+      sg.addColorStop(1, 'rgba(4, 2, 12, 0.42)');
+      ctx.fillStyle = sg;
+      ctx.fillRect(px + 3, py + 3, slab - 6, slab - 6);
+
+      // Subtle carved specular top-left edge bevel
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.1)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px + 3.5, py + slab - 4);
+      ctx.lineTo(px + 3.5, py + 3.5);
+      ctx.lineTo(px + slab - 4, py + 3.5);
+      ctx.stroke();
+
+      // Inner dark obsidian recess border
+      ctx.strokeStyle = 'rgba(2, 0, 8, 0.72)';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(px + 10.5, py + 10.5, slab - 21, slab - 21);
+    }
+  }
+
+  // Deep abyssal obsidian tile seams
+  ctx.strokeStyle = 'rgba(2, 0, 8, 0.9)';
+  ctx.lineWidth = 2.4;
   ctx.beginPath();
-  ctx.moveTo(S / 2, 0);
-  ctx.lineTo(S / 2, S);
+  ctx.moveTo(0, 0);
+  ctx.lineTo(S, 0);
   ctx.moveTo(0, S / 2);
   ctx.lineTo(S, S / 2);
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, S);
+  ctx.moveTo(S / 2, 0);
+  ctx.lineTo(S / 2, S);
   ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(139, 92, 246, 0.09)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(0.5, 0.5, S - 1, S - 1);
 
   // Seamless dark-matter purple & astral-gold energy veins
   ctx.save();

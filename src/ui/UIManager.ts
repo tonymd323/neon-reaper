@@ -93,6 +93,14 @@ const HERO_SHORT_TAG: Record<CharacterId, string> = {
   aegis: '🔥 霰弹 · 生命+38%',
 };
 
+const TIER_NAMES: Record<number, string> = {
+  1: '新兵',
+  2: '精锐',
+  3: '噩梦',
+  4: '炼狱',
+  5: '深渊',
+};
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -118,21 +126,13 @@ function formatPct(val: number): string {
 }
 
 function formatTalentCurrentBonus(id: TalentId, lv: number): string {
-  if (lv <= 0) return TALENTS[id].perLevelLabel;
-  switch (id) {
-    case 'might':
-      return `攻 +${lv * 6}%`;
-    case 'vitality':
-      return `血+${lv * 18} · 甲+${lv % 2 ? (lv * 0.5).toFixed(1) : lv * 0.5}`;
-    case 'haste':
-      return `冷却 -${lv * 3}%`;
-    case 'greed':
-      return `金/分 +${lv * 8}%`;
-    case 'fortune':
-      return `暴+${lv % 2 ? (lv * 2.5).toFixed(1) : lv * 2.5}% · 宝+${lv * 8}%`;
-    case 'overdrive_core':
-      return `速+${lv * 3}% · 充+${lv * 10}%`;
-  }
+  const perLevel = TALENTS[id].perLevelLabel;
+  if (lv <= 0) return perLevel;
+  return perLevel.replace(/(\d+(?:\.\d+)?)/g, (raw) => {
+    const val = Number(raw) * lv;
+    const rounded = Math.round(val * 10) / 10;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  });
 }
 
 export class UIManager {
@@ -176,6 +176,7 @@ export class UIManager {
   private hudRefs: {
     xpFill: HTMLElement;
     levelText: HTMLElement;
+    pendingLvPill: HTMLElement;
     xpText: HTMLElement;
     scoreVal: HTMLElement;
     killsText: HTMLElement;
@@ -219,9 +220,11 @@ export class UIManager {
   private lastBannerText: string | null = null;
   private globalToastTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Chest roulette timer
+  // Chest roulette timer & monotonic session guard
   private rouletteTimer: ReturnType<typeof setTimeout> | null = null;
+  private rouletteSessionId = 0;
   private activeChestReward: ChestReward | null = null;
+  private activeWinnerIndices: number[] = [];
   private rouletteFinished = false;
 
   // Pending level up choices for keyboard 1/2/3
@@ -380,6 +383,7 @@ export class UIManager {
       }
     } else if (state === 'chest' && (e.key === ' ' || e.key === 'Enter')) {
       e.preventDefault();
+      if (e.repeat) return;
       if (!this.rouletteFinished) {
         this.finishChestRouletteNow();
       } else {
@@ -394,6 +398,9 @@ export class UIManager {
   private handleStateChange(state: GameState): void {
     if (state === 'menu') {
       this.clearRouletteTimer();
+      this.activeChestReward = null;
+      this.activeWinnerIndices = [];
+      this.rouletteFinished = false;
       this.hudLayer.innerHTML = '';
       this.hudRefs = null;
       this.modalLayer.innerHTML = '';
@@ -408,6 +415,9 @@ export class UIManager {
 
     if (state === 'playing') {
       this.clearRouletteTimer();
+      this.activeChestReward = null;
+      this.activeWinnerIndices = [];
+      this.rouletteFinished = false;
       this.pendingChoices = [];
       this.modalLayer.innerHTML = '';
     } else if (state === 'paused') {
@@ -569,11 +579,18 @@ export class UIManager {
           ${
             unlocked
               ? ''
-              : `<button class="char-unlock-btn" data-unlock-char="${ch.id}">🔓 ${ch.unlockCost}金</button>`
+              : `<button class="char-unlock-btn" data-unlock-char="${ch.id}">🔓 ${formatNumber(ch.unlockCost)}金</button>`
           }
         </div>
       `;
     }).join('');
+
+    const tierName = this.stageConfig.tierName ?? TIER_NAMES[tier] ?? `T${tier}`;
+    const tierTitleLabel =
+      mode === 'endless' ? `∞ ${tierName}递增` : `T${tier} ${tierName}`;
+    const hpMultText = this.stageConfig.enemyHpMultiplier.toFixed(1);
+    const dmgMultText = this.stageConfig.enemyDamageMultiplier.toFixed(1);
+    const rewardMultText = this.stageConfig.goldMultiplier.toFixed(1);
 
     return `
       <div class="hero-header">
@@ -596,6 +613,12 @@ export class UIManager {
           </button>
         </div>
         <div class="tier-pills">${tierHtml}</div>
+        <div class="tier-preview-pill" data-tier="${mode === 'endless' ? 1 : tier}">
+          <span class="tier-preview-name">${escapeHtml(tierTitleLabel)}</span>
+          <span class="tier-preview-stat mono">怪血×${hpMultText}</span>
+          <span class="tier-preview-stat mono">怪攻×${dmgMultText}</span>
+          <span class="tier-preview-reward mono">🪙收益×${rewardMultText}</span>
+        </div>
       </div>
 
       <section class="stage-strip" style="--biome-accent: ${biome.palette.primary}">
@@ -788,17 +811,19 @@ export class UIManager {
 
       <div class="forge-bar">
         <button class="btn-neon btn-sm" data-action="forge-single" ${this.save.gold < FORGE_SINGLE_COST ? 'disabled' : ''}>
-          🔨 锻造1x · ${FORGE_SINGLE_COST}金
+          🔨 锻造1x · ${formatNumber(FORGE_SINGLE_COST)}金
         </button>
         <button class="btn-neon btn-gold btn-sm" data-action="forge-multi" ${this.save.gold < FORGE_MULTI_COST ? 'disabled' : ''}>
-          ✨ 5连紫+ · ${FORGE_MULTI_COST}金
+          ✨ 5连紫+ · ${formatNumber(FORGE_MULTI_COST)}金
         </button>
       </div>
 
       <div class="filter-bar">
         <div class="filter-pills">${filterHtml}</div>
         <div style="display:flex;align-items:center;gap:6px;">
-          <span class="mono" style="font-size:10px;color:var(--text-muted);">保底 ${this.save.forgePityCounter}/${FORGE_PITY_THRESHOLD}</span>
+          <span class="pity-pill mono ${this.save.forgePityCounter >= FORGE_PITY_THRESHOLD - 1 ? 'near' : ''}" title="锻造满${FORGE_PITY_THRESHOLD}次必出史诗/传说">
+            🎯 保底 ${this.save.forgePityCounter}/${FORGE_PITY_THRESHOLD}
+          </span>
           <button class="btn-danger btn-sm" data-action="auto-salvage" ${lowCount === 0 ? 'disabled' : ''}>
             ♻ 分解白绿(${lowCount})
           </button>
@@ -810,8 +835,13 @@ export class UIManager {
   }
 
   private buildTalentsTabHtml(): string {
+    let totalLv = 0;
+    let maxTotalLv = 0;
+
     const cardsHtml = TALENT_LIST.map((t) => {
       const lv = this.save.talents[t.id] ?? 0;
+      totalLv += lv;
+      maxTotalLv += t.maxLevel;
       const maxed = lv >= t.maxLevel;
       const cost = maxed ? 0 : getTalentCost(t.id, lv);
       const canBuy = !maxed && this.save.gold >= cost;
@@ -846,7 +876,19 @@ export class UIManager {
       `;
     }).join('');
 
-    return `<div class="talent-grid">${cardsHtml}</div>`;
+    const pct = Math.round((totalLv / Math.max(1, maxTotalLv)) * 100);
+    return `
+      <div class="talent-summary-bar">
+        <div class="talent-summary-head">
+          <span>🧬 永久强化进度</span>
+          <span class="mono" style="color:var(--neon-cyan);">${totalLv}/${maxTotalLv} (${pct}%)</span>
+        </div>
+        <div class="talent-summary-track">
+          <div class="talent-summary-fill" style="width:${pct}%;"></div>
+        </div>
+      </div>
+      <div class="talent-grid">${cardsHtml}</div>
+    `;
   }
 
   private bindLobbyEvents(): void {
@@ -1622,7 +1664,10 @@ export class UIManager {
         <div class="hud-xp-wrap">
           <div class="hud-xp-fill" id="hud-xp-fill"></div>
           <div class="hud-xp-label">
-            <span class="mono" id="hud-level">LV.1</span>
+            <div class="hud-level-group">
+              <span class="mono" id="hud-level">LV.1</span>
+              <span class="hud-pending-lv-pill mono" id="hud-pending-lv" style="display:none;">+1待选</span>
+            </div>
             <span class="mono" id="hud-xp-text">0/10</span>
           </div>
         </div>
@@ -1741,6 +1786,7 @@ export class UIManager {
     this.hudRefs = {
       xpFill: q('hud-xp-fill'),
       levelText: q('hud-level'),
+      pendingLvPill: q('hud-pending-lv'),
       xpText: q('hud-xp-text'),
       scoreVal: q('hud-score'),
       killsText: q('hud-kills'),
@@ -1850,6 +1896,13 @@ export class UIManager {
     const xpPct = Math.max(0, Math.min(100, (snap.xp / Math.max(1, snap.xpToNext)) * 100));
     r.xpFill.style.width = `${xpPct.toFixed(1)}%`;
     r.levelText.textContent = `LV.${snap.level}`;
+    const pendingLevels = Math.max(0, Math.floor(snap.pendingLevelUps ?? 0));
+    if (pendingLevels > 0) {
+      r.pendingLvPill.style.display = 'inline-flex';
+      r.pendingLvPill.textContent = `+${pendingLevels}待选`;
+    } else {
+      r.pendingLvPill.style.display = 'none';
+    }
     r.xpText.textContent = `${Math.floor(snap.xp)}/${Math.floor(snap.xpToNext)}`;
 
     r.scoreVal.textContent = formatNumber(snap.score);
@@ -2159,10 +2212,24 @@ export class UIManager {
   }
 
   private showLevelUpModal(choices: UpgradeChoice[]): void {
+    this.engine.input.reset();
     this.pendingChoices = choices;
     const snap = this.engine.getHudSnapshot();
     const ownedWeaponIds = new Set<string>(snap.weapons.map((w) => w.id));
     const ownedPassiveIds = new Set<string>(snap.passives.map((p) => p.id));
+
+    const maxBatchedFromChoices = choices.reduce(
+      (max, c) => Math.max(max, c.batchedLevels ?? 1),
+      1,
+    );
+    const batchedLevels = Math.max(
+      maxBatchedFromChoices,
+      1 + Math.max(0, Math.floor(snap.pendingLevelUps ?? 0)),
+    );
+    const batchPillHtml =
+      batchedLevels > 1
+        ? `<div class="levelup-batch-pill">⚡ 连升 +${batchedLevels} 级 · 选1项，余下自动强化已装备技能！</div>`
+        : '';
 
     const cardsHtml = choices
       .map((c, idx) => {
@@ -2223,6 +2290,7 @@ export class UIManager {
             <div class="modal-title" style="color:var(--neon-cyan);">⬆ 升级选一</div>
             <span class="mono" style="font-size:11px;color:var(--text-muted);">1 / 2 / 3</span>
           </div>
+          ${batchPillHtml}
           <div class="upgrade-list">${cardsHtml}</div>
         </div>
       </div>
@@ -2239,6 +2307,7 @@ export class UIManager {
   }
 
   private selectUpgrade(choiceId: string): void {
+    if (!this.pendingChoices.some((c) => c.id === choiceId)) return;
     this.pendingChoices = [];
     this.engine.feel.hapticImpact('tick');
     this.engine.applyUpgradeChoice(choiceId);
@@ -2249,6 +2318,7 @@ export class UIManager {
   // =========================================================================
 
   private clearRouletteTimer(): void {
+    this.rouletteSessionId += 1;
     if (this.rouletteTimer) {
       clearTimeout(this.rouletteTimer);
       this.rouletteTimer = null;
@@ -2256,7 +2326,9 @@ export class UIManager {
   }
 
   private showChestModal(reward: ChestReward): void {
+    this.engine.input.reset();
     this.clearRouletteTimer();
+    const sessionId = ++this.rouletteSessionId;
     this.activeChestReward = reward;
     this.rouletteFinished = false;
 
@@ -2265,10 +2337,17 @@ export class UIManager {
     const fillerNames = ['斩刃', '天雷', '飞弹', '金币', '护甲', '核心', '霰弹', '冰锥', '蜂群', '重力', '锯盘', '磁力'];
 
     const winnerIndices: number[] = [];
+    const usedCells = new Set<number>();
     const step = Math.floor(totalCells / Math.max(1, reward.items.length));
-    for (let i = 0; i < reward.items.length; i++) {
-      winnerIndices.push((i * Math.max(2, step) + 1) % totalCells);
+    for (let i = 0; i < reward.items.length && i < totalCells; i++) {
+      let cell = (i * Math.max(2, step) + 1) % totalCells;
+      while (usedCells.has(cell)) {
+        cell = (cell + 1) % totalCells;
+      }
+      usedCells.add(cell);
+      winnerIndices.push(cell);
     }
+    this.activeWinnerIndices = winnerIndices;
 
     const cellsHtml = Array.from({ length: totalCells }, (_, idx) => {
       const winPos = winnerIndices.indexOf(idx);
@@ -2284,7 +2363,7 @@ export class UIManager {
     }).join('');
 
     this.modalLayer.innerHTML = `
-      <div class="modal-backdrop">
+      <div class="modal-backdrop" data-chest-backdrop="1">
         <div class="modal-card chest-modal-card">
           <div class="modal-head">
             <div class="modal-title" style="color:var(--neon-gold);">🎁 空投 ${reward.slotCount}连抽</div>
@@ -2297,30 +2376,55 @@ export class UIManager {
             <div class="chest-reward-list" id="chest-reward-list"></div>
           </div>
 
-          <div class="action-row">
-            <button class="btn-ghost" id="chest-skip-btn">⏭ 跳过</button>
-            <button class="btn-neon btn-gold" id="chest-claim-btn" disabled>收下</button>
+          <div class="action-row chest-action-row">
+            <button class="btn-ghost" id="chest-skip-btn" type="button">⏭ 跳过</button>
+            <button class="btn-neon btn-gold" id="chest-claim-btn" type="button" disabled>收下</button>
           </div>
         </div>
       </div>
     `;
 
+    const backdrop = this.modalLayer.querySelector<HTMLElement>('[data-chest-backdrop]');
+    const card = this.modalLayer.querySelector<HTMLElement>('.chest-modal-card');
     const skipBtn = this.modalLayer.querySelector<HTMLButtonElement>('#chest-skip-btn');
     const claimBtn = this.modalLayer.querySelector<HTMLButtonElement>('#chest-claim-btn');
 
-    skipBtn?.addEventListener('click', () => this.finishChestRouletteNow());
-    claimBtn?.addEventListener('click', () => this.closeChestModal());
+    card?.addEventListener('click', (e) => e.stopPropagation());
+    backdrop?.addEventListener('click', (e) => {
+      if (e.target === backdrop && this.rouletteFinished) {
+        this.closeChestModal();
+      }
+    });
+
+    skipBtn?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    skipBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.finishChestRouletteNow(sessionId);
+    });
+
+    claimBtn?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    claimBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeChestModal();
+    });
+
+    if (reward.items.length === 0) {
+      this.finishChestRouletteNow(sessionId);
+      return;
+    }
 
     const cells = Array.from(
       this.modalLayer.querySelectorAll<HTMLElement>('.roulette-cell'),
     );
     let currentCell = 0;
-    const totalSteps = 18 + winnerIndices[winnerIndices.length - 1];
+    const lastWinner = winnerIndices.length > 0 ? winnerIndices[winnerIndices.length - 1] : 0;
+    const totalSteps = 18 + lastWinner;
     let stepCount = 0;
     const revealedWinners = new Set<number>();
 
     const tick = () => {
-      if (this.rouletteFinished) return;
+      if (sessionId !== this.rouletteSessionId || this.rouletteFinished) return;
+
       cells.forEach((c, i) => {
         if (!revealedWinners.has(i)) c.classList.remove('lit');
       });
@@ -2331,23 +2435,25 @@ export class UIManager {
       this.engine.audio.playRouletteTick(0.85 + progress * 0.7);
       this.engine.feel.hapticImpact('tick');
 
-      const revealSlot = Math.floor(
-        ((stepCount - 8) / Math.max(1, totalSteps - 8)) * winnerIndices.length,
-      );
-      if (revealSlot >= 0 && revealSlot < winnerIndices.length) {
-        const wCell = winnerIndices[revealSlot];
-        if (!revealedWinners.has(wCell) && cellIdx === wCell) {
-          revealedWinners.add(wCell);
-          cells[wCell]?.classList.add('winner');
-          const won = reward.items[revealSlot];
-          if (won) {
-            this.appendChestRewardRow(won);
-            if (won.kind === 'evolution') {
-              this.engine.audio.playEvo();
-              this.engine.feel.hapticImpact('jackpot');
-            } else {
-              this.engine.audio.playPickupSpecial();
-              this.engine.feel.hapticImpact('crit');
+      if (winnerIndices.length > 0) {
+        const revealSlot = Math.floor(
+          ((stepCount - 8) / Math.max(1, totalSteps - 8)) * winnerIndices.length,
+        );
+        if (revealSlot >= 0 && revealSlot < winnerIndices.length) {
+          const wCell = winnerIndices[revealSlot];
+          if (!revealedWinners.has(wCell) && cellIdx === wCell) {
+            revealedWinners.add(wCell);
+            cells[wCell]?.classList.add('winner');
+            const won = reward.items[revealSlot];
+            if (won) {
+              this.appendChestRewardRow(won);
+              if (won.kind === 'evolution') {
+                this.engine.audio.playEvo();
+                this.engine.feel.hapticImpact('jackpot');
+              } else {
+                this.engine.audio.playPickupSpecial();
+                this.engine.feel.hapticImpact('crit');
+              }
             }
           }
         }
@@ -2357,7 +2463,7 @@ export class UIManager {
       currentCell += 1;
 
       if (stepCount > totalSteps) {
-        this.finishChestRouletteNow();
+        this.finishChestRouletteNow(sessionId);
         return;
       }
 
@@ -2387,8 +2493,15 @@ export class UIManager {
     list.appendChild(row);
   }
 
-  private finishChestRouletteNow(): void {
+  private finishChestRouletteNow(expectedSessionId?: number): void {
+    if (
+      expectedSessionId !== undefined &&
+      expectedSessionId !== this.rouletteSessionId
+    ) {
+      return;
+    }
     if (this.rouletteFinished || !this.activeChestReward) return;
+
     this.clearRouletteTimer();
     this.rouletteFinished = true;
 
@@ -2396,16 +2509,25 @@ export class UIManager {
     const list = this.modalLayer.querySelector('#chest-reward-list');
     if (list) {
       list.innerHTML = '';
-      for (const item of reward.items) {
-        this.appendChestRewardRow(item);
+      if (reward.items.length > 0) {
+        for (const item of reward.items) {
+          this.appendChestRewardRow(item);
+        }
+      } else {
+        this.appendChestRewardRow({
+          kind: 'gold',
+          title: `金币补给 +${formatNumber(reward.totalGold)}`,
+          subtitle: '已自动存入战利品账户',
+          icon: '🪙',
+          rarity: 'rare',
+          goldAmount: reward.totalGold,
+        });
       }
     }
 
     const cells = this.modalLayer.querySelectorAll<HTMLElement>('.roulette-cell');
-    const step = Math.floor(12 / Math.max(1, reward.items.length));
     cells.forEach((c) => c.classList.remove('lit'));
-    for (let i = 0; i < reward.items.length; i++) {
-      const idx = (i * Math.max(2, step) + 1) % 12;
+    for (const idx of this.activeWinnerIndices) {
       cells[idx]?.classList.add('winner');
     }
 
@@ -2419,15 +2541,28 @@ export class UIManager {
 
     const skipBtn = this.modalLayer.querySelector<HTMLButtonElement>('#chest-skip-btn');
     const claimBtn = this.modalLayer.querySelector<HTMLButtonElement>('#chest-claim-btn');
-    if (skipBtn) skipBtn.disabled = true;
-    if (claimBtn) claimBtn.disabled = false;
+    if (skipBtn) {
+      skipBtn.disabled = true;
+      skipBtn.style.display = 'none';
+    }
+    if (claimBtn) {
+      claimBtn.disabled = false;
+      claimBtn.textContent = '✅ 全部收下';
+      claimBtn.classList.add('chest-claim-ready');
+    }
   }
 
   private closeChestModal(): void {
+    const shouldNotifyEngine =
+      this.activeChestReward !== null || this.engine.getState() === 'chest';
     this.clearRouletteTimer();
     this.activeChestReward = null;
+    this.activeWinnerIndices = [];
     this.rouletteFinished = false;
-    this.engine.closeChest();
+    this.modalLayer.innerHTML = '';
+    if (shouldNotifyEngine) {
+      this.engine.closeChest();
+    }
   }
 
   // =========================================================================

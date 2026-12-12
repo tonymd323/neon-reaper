@@ -47,6 +47,7 @@ export class InputController {
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
   private readonly onBlurBound: () => void;
+  private readonly onVisibilityChangeBound: () => void;
 
   constructor(callbacks: InputCallbacks = {}) {
     this.callbacks = callbacks;
@@ -56,6 +57,11 @@ export class InputController {
     this.onKeyDownBound = this.handleKeyDown.bind(this);
     this.onKeyUpBound = this.handleKeyUp.bind(this);
     this.onBlurBound = this.resetInputs.bind(this);
+    this.onVisibilityChangeBound = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.resetInputs();
+      }
+    };
   }
 
   public setCallbacks(callbacks: InputCallbacks): void {
@@ -75,6 +81,9 @@ export class InputController {
       window.addEventListener('keyup', this.onKeyUpBound);
       window.addEventListener('blur', this.onBlurBound);
     }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
+    }
   }
 
   public detach(): void {
@@ -90,12 +99,23 @@ export class InputController {
       window.removeEventListener('keyup', this.onKeyUpBound);
       window.removeEventListener('blur', this.onBlurBound);
     }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
+    }
+    this.resetInputs();
+  }
+
+  public reset(): void {
     this.resetInputs();
   }
 
   public resetInputs(): void {
     this.keys.clear();
     this.pointerId = null;
+    this.originX = 0;
+    this.originY = 0;
+    this.currentX = 0;
+    this.currentY = 0;
     this.joyVx = 0;
     this.joyVy = 0;
     this.overdriveQueued = false;
@@ -167,8 +187,25 @@ export class InputController {
     };
   }
 
+  private isUiInteractiveTarget(target: EventTarget | null): boolean {
+    if (!target || typeof Element === 'undefined' || !(target instanceof Element)) {
+      return false;
+    }
+    return Boolean(
+      target.closest(
+        '#ui-root, .modal-backdrop, .modal-card, .lobby-screen, button, a, input, textarea, select',
+      ),
+    );
+  }
+
+  private hasActiveModal(): boolean {
+    if (typeof document === 'undefined') return false;
+    return Boolean(document.querySelector('#ui-root .modal-backdrop'));
+  }
+
   private handlePointerDown(e: PointerEvent): void {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (this.isUiInteractiveTarget(e.target) || this.hasActiveModal()) return;
     this.callbacks.onAnyInteraction?.();
     if (this.pointerId !== null) return;
 
@@ -184,6 +221,10 @@ export class InputController {
 
   private handlePointerMove(e: PointerEvent): void {
     if (this.pointerId === null || e.pointerId !== this.pointerId) return;
+    if (this.hasActiveModal()) {
+      this.resetInputs();
+      return;
+    }
 
     const pt = this.getLocalPoint(e);
     let dx = pt.x - this.originX;
@@ -233,6 +274,12 @@ export class InputController {
       target &&
       (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
     ) {
+      return;
+    }
+
+    if (this.hasActiveModal()) {
+      // Let modal keyboard shortcuts (1/2/3, Space/Enter, Esc) handle input cleanly
+      // without leaking movement keys or accidental Overdrive triggers.
       return;
     }
 

@@ -433,6 +433,7 @@ export interface StageConfig {
   numericSeed: number;
   mode: GameMode;
   tier: number;
+  tierName?: string;
   biome: BiomeId;
   mutators: MutatorId[];
   scoreMultiplier: number;
@@ -486,6 +487,7 @@ export interface UpgradeChoice {
   synergyTag?: SynergyTag;
   evolutionHint?: string;
   bonusAffix?: UpgradeBonusAffix;
+  batchedLevels?: number;
 }
 
 export interface ChestRewardItem {
@@ -541,6 +543,7 @@ export interface HudSnapshot {
   level: number;
   xp: number;
   xpToNext: number;
+  pendingLevelUps?: number;
   hp: number;
   maxHp: number;
   shield: number;

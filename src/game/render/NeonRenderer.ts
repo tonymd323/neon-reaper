@@ -2,6 +2,7 @@ import { BIOMES, CHARACTERS } from '../data/catalog';
 import { BiomeTiles } from './BiomeTiles';
 import { GlowSprites, type GlowColorKey } from './GlowSprites';
 import { SpriteAtlas, type AnimFrame, type EnemySpriteKey, type PickupSpriteKey } from './SpriteAtlas';
+import { WorldLandmarks } from './WorldLandmarks';
 import type { VirtualJoystickState } from '../systems/InputController';
 import type {
   BiomeId,
@@ -97,6 +98,7 @@ export class NeonRenderer {
   private glows = new GlowSprites();
   private sprites = new SpriteAtlas();
   private biomeTiles = new BiomeTiles();
+  private worldLandmarks = new WorldLandmarks();
   private heroTrail: Array<{ x: number; y: number; t: number }> = [];
   private lastTrailTime = -1;
   private lastPlayerFacingSign = 1;
@@ -107,6 +109,7 @@ export class NeonRenderer {
     this.glows.init();
     this.sprites.init();
     this.biomeTiles.init();
+    this.worldLandmarks.init();
     this.resize();
   }
 
@@ -114,6 +117,7 @@ export class NeonRenderer {
     this.canvas = null;
     this.ctx = null;
     this.heroTrail.length = 0;
+    this.worldLandmarks.reset();
   }
 
   public resize(forcedW?: number, forcedH?: number): { width: number; height: number } {
@@ -168,9 +172,25 @@ export class NeonRenderer {
     ctx.translate(-camX, -camY);
 
     // =========================================================================
-    // LAYER 1: Textured Biome Floor, Atmospheric Motes, Energy Fence, Hazards, Objectives, Telegraphs
+    // LAYER 1: Base Biome Floor, 2-Layer Sub-Floor Parallax Depth, Architectural
+    // Landmarks & Ground Light Pools, Persistent Battle Scorch Decals,
+    // Atmospheric Motes, Energy Fence, Hazards, Objectives, Warp Portals, Telegraphs
     // =========================================================================
     this.biomeTiles.drawFloor(ctx, scene.biome, camX, camY, w, h, scene.time, pal);
+    this.worldLandmarks.drawParallaxDepth(ctx, scene.biome, camX, camY, w, h, scene.time);
+    this.worldLandmarks.drawLandmarks(
+      ctx,
+      scene.biome,
+      scene.arenaRadius,
+      camX,
+      camY,
+      w,
+      h,
+      scene.time,
+    );
+    this.worldLandmarks.syncShockwaves(scene.shockwaves, scene.time, scene.biome);
+    this.worldLandmarks.drawScorchDecals(ctx, camX, camY, w, h, scene.time);
+
     this.drawAmbientMotes(ctx, scene.biome, camX, camY, w, h, scene.time, vfx);
     this.drawBossFightPerimeter(ctx, scene.enemies, scene.time);
     this.drawArenaBoundary(ctx, scene.arenaRadius, pal.primary, pal.secondary, camX, camY, w, h, scene.time);
