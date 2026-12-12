@@ -1,0 +1,15 @@
+name = "neon-reaper-api"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[vars]
+# 生产环境建议替换为你的 GitHub Pages 域名（如 https://<username>.github.io），多个域名可用逗号分隔
+CORS_ORIGIN = "https://tonymd323.github.io,http://localhost:5173,http://127.0.0.1:5173"
+# 本地开发默认密钥；生产环境请务必通过 `npx wrangler secret put JWT_SECRET` 设置高强度随机密钥！
+
+[[d1_databases]]
+binding = "DB"
+database_name = "neon-reaper-db"
+# 执行 `npx wrangler d1 create neon-reaper-db` 后，请将下方 database_id 替换为真实 UUID
+database_id = "61aeb834-5e97-4ad7-9a2f-4620c54d3a9d"
+migrations_dir = "migrations"
