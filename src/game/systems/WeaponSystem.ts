@@ -216,6 +216,7 @@ export interface DamageTextEntity {
   life: number;
   maxLife: number;
   isCrit: boolean;
+  value?: number;
 }
 
 export type PickupType =
@@ -357,10 +358,12 @@ export interface CombatHost {
   onEnemyKilled(enemy: EnemyEntity, killerWeapon: WeaponId | 'hazard' | 'ult'): void;
   onBossPhaseChange?(enemy: EnemyEntity, newPhase: 2 | 3): void;
   triggerEmpClear(x: number, y: number, radius: number, damage: number): void;
+  getParticleCount?(): number;
 }
 
-const MAX_DAMAGE_TEXTS = 36;
+const MAX_DAMAGE_TEXTS = 14;
 const MAX_PARTICLES = 140;
+const MAX_FRIENDLY_PROJECTILES = 110;
 const MAX_SHOCKWAVES = 18;
 const MAX_SLASH_ARCS = 10;
 const MAX_LIGHTNING_ARCS = 16;
@@ -1116,7 +1119,7 @@ export class WeaponSystem {
       p.spinAngle = ang;
       p.explosionRadius = 0;
       p.hitIds.clear();
-      this.projectiles.push(p);
+      this.pushProjectile(p);
     }
     return true;
   }
@@ -1345,7 +1348,7 @@ export class WeaponSystem {
             p.evolved = false;
             p.explosionRadius = 0;
             p.hitIds.clear();
-            this.projectiles.push(p);
+            this.pushProjectile(p);
           }
         } else {
           drone.fireCooldown = 0.15;
@@ -1395,7 +1398,7 @@ export class WeaponSystem {
       p.explosionRadius = blastRadius;
       p.targetId = target.id;
       p.hitIds.clear();
-      this.projectiles.push(p);
+      this.pushProjectile(p);
     }
 
     return true;
@@ -1442,7 +1445,7 @@ export class WeaponSystem {
       p.evolved = w.evolved;
       p.explosionRadius = w.evolved ? 38 * stats.areaMult : 0;
       p.hitIds.clear();
-      this.projectiles.push(p);
+      this.pushProjectile(p);
     }
 
     return true;
@@ -1551,7 +1554,7 @@ export class WeaponSystem {
       p.evolved = w.evolved;
       p.explosionRadius = this.getWeaponArea(w, stats);
       p.hitIds.clear();
-      this.projectiles.push(p);
+      this.pushProjectile(p);
     }
 
     return true;
@@ -1585,7 +1588,7 @@ export class WeaponSystem {
     p.evolved = false;
     p.explosionRadius = 0;
     p.hitIds.clear();
-    this.projectiles.push(p);
+    this.pushProjectile(p);
   }
 
   private spawnCryoSplinters(host: CombatHost, x: number, y: number, baseDamage: number): void {
@@ -1613,7 +1616,7 @@ export class WeaponSystem {
       p.evolved = false;
       p.explosionRadius = 0;
       p.hitIds.clear();
-      this.projectiles.push(p);
+      this.pushProjectile(p);
     }
   }
 
@@ -1844,9 +1847,23 @@ export class WeaponSystem {
         sub.evolved = false;
         sub.explosionRadius = rad * 0.65;
         sub.hitIds.clear();
-        this.projectiles.push(sub);
+        this.pushProjectile(sub);
       }
     }
+  }
+
+  private pushProjectile(p: ProjectileEntity): void {
+    if (this.projectiles.length >= MAX_FRIENDLY_PROJECTILES) {
+      let evictIdx = 0;
+      for (let i = 0; i < this.projectiles.length; i++) {
+        if (this.projectiles[i].kind !== 'boomerang') {
+          evictIdx = i;
+          break;
+        }
+      }
+      this.releaseProjectileAt(evictIdx);
+    }
+    this.projectiles.push(p);
   }
 
   private releaseProjectileAt(index: number): void {
@@ -2156,7 +2173,12 @@ export class WeaponSystem {
     }
 
     // Sparks + popping damage number (keep minor sparks restrained for readability)
-    if (isCrit || params.isHeavy || enemy.isBoss || rng.chance(0.45)) {
+    const particleCount = host.getParticleCount ? host.getParticleCount() : 0;
+    const allowSpark =
+      particleCount > 55
+        ? isCrit || enemy.isBoss
+        : isCrit || params.isHeavy || enemy.isBoss || rng.chance(0.45);
+    if (allowSpark) {
       host.spawnParticle(
         enemy.x,
         enemy.y,
@@ -2169,16 +2191,17 @@ export class WeaponSystem {
       );
     }
 
+    const dmgTextY = enemy.y - enemy.radius - 16;
     if (params.isExecute) {
-      host.spawnDamageText(enemy.x, enemy.y - enemy.radius, '斩杀!', '#ff2e7a', true, 1.45);
+      host.spawnDamageText(enemy.x, dmgTextY, '斩杀!', '#ff2e7a', true, 1.45);
     } else if (hasEntranceShield) {
-      host.spawnDamageText(enemy.x, enemy.y - enemy.radius, `${finalDmg}`, '#38bdf8', false, 1.0);
+      host.spawnDamageText(enemy.x, dmgTextY, `${finalDmg}`, '#38bdf8', false, 1.0);
     } else if (isCrit) {
-      host.spawnDamageText(enemy.x, enemy.y - enemy.radius, `${finalDmg}!`, '#ffd54f', true, 1.38);
+      host.spawnDamageText(enemy.x, dmgTextY, `${finalDmg}!`, '#ffd54f', true, 1.38);
     } else {
       host.spawnDamageText(
         enemy.x,
-        enemy.y - enemy.radius * 0.8,
+        dmgTextY,
         `${finalDmg}`,
         params.synergy === 'volt' ? '#80f4ff' : '#ffffff',
         false,
@@ -2390,7 +2413,9 @@ export class WeaponSystem {
     count: number,
     maxSpeed: number,
   ): void {
-    for (let i = 0; i < count; i++) {
+    const particleCount = host.getParticleCount ? host.getParticleCount() : 0;
+    const effectiveCount = particleCount > 55 ? Math.min(count, 2) : count;
+    for (let i = 0; i < effectiveCount; i++) {
       const ang = host.rng.range(0, Math.PI * 2);
       const spd = host.rng.range(maxSpeed * 0.25, maxSpeed);
       host.spawnParticle(

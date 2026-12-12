@@ -28,6 +28,7 @@ import type {
 } from '../systems/WeaponSystem';
 
 export type VfxMode = 'clear' | 'vivid' | 'minimal';
+export type DamageTextMode = 'compact' | 'full' | 'off';
 
 export interface PlasmaFieldVisual {
   x: number;
@@ -59,6 +60,7 @@ export interface RenderScene {
   damageTexts: DamageTextEntity[];
   plasmaFields?: PlasmaFieldVisual[];
   vfxMode?: VfxMode;
+  damageTextMode?: DamageTextMode;
   showMoveHint?: boolean;
   joystick: VirtualJoystickState;
   camera: {
@@ -229,6 +231,11 @@ export class NeonRenderer {
     this.drawProjectiles(ctx, scene.projectiles, vfx);
 
     // =========================================================================
+    // LAYER 3.5: High-Contrast Trap Danger Overlay (ALWAYS ABOVE Friendly VFX!)
+    // =========================================================================
+    this.drawHazardDangerOverlay(ctx, scene.hazards, camX, camY, w, h, scene.time);
+
+    // =========================================================================
     // LAYER 4: HIGH-CONTRAST FOREGROUND ENTITIES (ALWAYS CRISP & UNOBSCURED)
     // =========================================================================
     this.drawEnemies(ctx, scene.enemies, scene.player, camX, camY, w, h, scene.time);
@@ -248,7 +255,7 @@ export class NeonRenderer {
     // LAYER 5: Restrained Sparks & Smart Damage Texts
     // =========================================================================
     this.drawParticles(ctx, scene.particles, camX, camY, w, h, vfx);
-    this.drawDamageTexts(ctx, scene.damageTexts, vfx);
+    this.drawDamageTexts(ctx, scene.damageTexts, vfx, scene.damageTextMode ?? 'compact');
 
     ctx.restore();
 
@@ -629,6 +636,256 @@ export class NeonRenderer {
       }
 
       ctx.restore();
+    }
+  }
+
+  /**
+   * High-contrast danger overlay rendered AFTER all friendly projectiles/slashes/lasers/shockwaves
+   * (right before enemies & enemy bullets) so friendly bullet storms can NEVER cover traps!
+   */
+  private drawHazardDangerOverlay(
+    ctx: CanvasRenderingContext2D,
+    hazards: StageHazard[],
+    camX: number,
+    camY: number,
+    w: number,
+    h: number,
+    time: number,
+  ): void {
+    if (hazards.length === 0) return;
+    const padX = w * 0.65 + 180;
+    const padY = h * 0.65 + 180;
+
+    for (let i = 0; i < hazards.length; i++) {
+      const hz = hazards[i];
+      if (Math.abs(hz.x - camX) > padX || Math.abs(hz.y - camY) > padY) continue;
+
+      const r = hz.radius;
+
+      if (hz.type === 'lava_fissure' && (hz.isActive || hz.isTelegraphing)) {
+        const pulse = 0.5 + 0.5 * Math.sin(time * (hz.isActive ? 11 : 18));
+        ctx.save();
+        ctx.translate(hz.x, hz.y);
+
+        // Dark contrast ring + pulsing orange/red danger perimeter
+        ctx.strokeStyle = 'rgba(5, 8, 17, 0.86)';
+        ctx.lineWidth = hz.isActive ? 5.2 : 4.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = hz.isActive
+          ? pulse > 0.5
+            ? '#ffea00'
+            : '#ff3d00'
+          : pulse > 0.5
+            ? '#ffab00'
+            : '#ff6d00';
+        ctx.lineWidth = hz.isActive ? 2.6 : 2.2;
+        if (hz.isTelegraphing) ctx.setLineDash([12, 7]);
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // 4 crisp warning chevrons pointing inward around perimeter
+        const chevDist = r + 5 - pulse * 3;
+        ctx.strokeStyle = '#ffea00';
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (let k = 0; k < 4; k++) {
+          ctx.save();
+          ctx.rotate((k * Math.PI) / 2 + Math.PI / 4);
+          ctx.beginPath();
+          ctx.moveTo(chevDist + 6, -5);
+          ctx.lineTo(chevDist, 0);
+          ctx.lineTo(chevDist + 6, 5);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.restore();
+      } else if (hz.type === 'plasma_mine') {
+        const isCooling = !hz.isActive && !hz.isTelegraphing && (hz.cooldownTimer ?? 0) > 0;
+        if (isCooling) continue;
+
+        ctx.save();
+        ctx.translate(hz.x, hz.y);
+
+        if (hz.isActive) {
+          // Detonating blast perimeter ring
+          ctx.strokeStyle = '#050811';
+          ctx.lineWidth = 5.4;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#ffea00';
+          ctx.lineWidth = 3.0;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          const armed = hz.isTelegraphing;
+          const pulse = 0.5 + 0.5 * Math.sin(time * (armed ? 24 : 6) + hz.x * 0.05);
+
+          // Crisp armed trigger ring above friendly VFX
+          ctx.strokeStyle = 'rgba(5, 8, 17, 0.78)';
+          ctx.lineWidth = armed ? 4.4 : 3.2;
+          ctx.setLineDash(armed ? [10, 6] : [8, 8]);
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = armed
+            ? pulse > 0.5
+              ? '#ffea00'
+              : '#ff3d00'
+            : `rgba(255, 56, 92, ${0.62 + pulse * 0.28})`;
+          ctx.lineWidth = armed ? 2.4 : 1.7;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Bold countdown progress arc when armed
+          if (armed) {
+            const armedDuration = Math.max(0.15, hz.telegraphDuration || 0.85);
+            const rem = hz.armedTimer !== undefined ? Math.max(0, hz.armedTimer) : armedDuration * 0.5;
+            const fillFrac = Math.max(0, Math.min(1, 1 - rem / armedDuration));
+            ctx.strokeStyle = '#ff1744';
+            ctx.lineWidth = 3.8;
+            ctx.beginPath();
+            ctx.arc(0, 0, r + 3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * fillFrac);
+            ctx.stroke();
+          }
+
+          // Unmistakable dark-rimmed crimson/alert mine core beacon
+          ctx.fillStyle = '#050811';
+          ctx.beginPath();
+          ctx.arc(0, 0, armed ? 7.8 : 6.4, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = armed ? (pulse > 0.5 ? '#ffffff' : '#ffea00') : '#ff1744';
+          ctx.beginPath();
+          ctx.arc(0, 0, armed ? 5.2 : 4.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      } else if (hz.type === 'laser_gate' && (hz.isActive || hz.isTelegraphing)) {
+        const active = hz.isActive;
+        const pulse = 0.5 + 0.5 * Math.sin(time * (active ? 30 : 22));
+        const beamSpan = Math.max(10, r - 14);
+
+        ctx.save();
+        ctx.translate(hz.x, hz.y);
+        ctx.rotate(hz.angle);
+
+        if (active) {
+          // Crisp dark-edged crimson laser beam + white-hot core
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = '#050811';
+          ctx.lineWidth = 11.5;
+          ctx.beginPath();
+          ctx.moveTo(-beamSpan, 0);
+          ctx.lineTo(beamSpan, 0);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#ff1744';
+          ctx.lineWidth = 7.4 + pulse * 1.4;
+          ctx.stroke();
+
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+        } else {
+          // Crisp telegraph dashed sightline
+          ctx.strokeStyle = 'rgba(5, 8, 17, 0.85)';
+          ctx.lineWidth = 5.0;
+          ctx.setLineDash([12, 8]);
+          ctx.lineDashOffset = -time * 75;
+          ctx.beginPath();
+          ctx.moveTo(-beamSpan, 0);
+          ctx.lineTo(beamSpan, 0);
+          ctx.stroke();
+
+          ctx.strokeStyle = pulse > 0.5 ? '#ffea00' : '#ff3d00';
+          ctx.lineWidth = 2.6;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // High-contrast pylon emitter beacons at (-r, 0) and (+r, 0)
+        for (const side of [-1, 1]) {
+          const px = side * r;
+          ctx.fillStyle = '#050811';
+          ctx.beginPath();
+          ctx.arc(px, 0, 7.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = active ? '#ff1744' : pulse > 0.5 ? '#ffea00' : '#ff6d00';
+          ctx.beginPath();
+          ctx.arc(px, 0, 4.8, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(px, 0, 2.0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      } else if (hz.type === 'cryo_slow') {
+        ctx.save();
+        ctx.translate(hz.x, hz.y);
+        this.tracePolygon(ctx, 6, r, time * 0.08);
+        ctx.strokeStyle = 'rgba(5, 8, 17, 0.65)';
+        ctx.lineWidth = 3.6;
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(125, 232, 255, 0.78)';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.restore();
+      } else if (hz.type === 'void_vortex' && (hz.isActive || hz.isTelegraphing)) {
+        const pulse = 0.5 + 0.5 * Math.sin(time * 14);
+        ctx.save();
+        ctx.translate(hz.x, hz.y);
+
+        if (hz.isActive) {
+          // Crisp outer pull boundary + unmistakable event horizon rim
+          ctx.strokeStyle = 'rgba(5, 8, 17, 0.72)';
+          ctx.lineWidth = 3.8;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(217, 70, 239, 0.8)';
+          ctx.lineWidth = 1.9;
+          ctx.stroke();
+
+          const coreR = Math.max(12, r * 0.22);
+          ctx.fillStyle = '#020107';
+          ctx.beginPath();
+          ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = '#f0abfc';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(0, 0, coreR + 1.5, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = 'rgba(5, 8, 17, 0.75)';
+          ctx.lineWidth = 4.0;
+          ctx.setLineDash([10, 8]);
+          ctx.beginPath();
+          ctx.arc(0, 0, r * (1.0 - pulse * 0.06), 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#d946ef';
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+      }
     }
   }
 
@@ -2754,55 +3011,82 @@ export class NeonRenderer {
     projectiles: ProjectileEntity[],
     vfx: VfxBudgetProfile,
   ): void {
-    for (let i = 0; i < projectiles.length; i++) {
+    const count = projectiles.length;
+    if (count === 0) return;
+
+    // Dynamic projectile density auto-fade so bullet storms never obscure monsters or traps
+    const densityT = count <= 18 ? 0 : Math.min(1, (count - 18) / 48);
+    const projAlpha =
+      vfx.mode === 'minimal'
+        ? 0.4 - densityT * 0.12
+        : vfx.mode === 'vivid'
+          ? 0.78 - densityT * 0.13
+          : 0.55 - densityT * 0.19;
+    const drawGlow = vfx.mode === 'vivid';
+
+    ctx.save();
+    for (let i = 0; i < count; i++) {
       const p = projectiles[i];
       if (!p.active) continue;
-      const glowKey = GlowSprites.resolveColorKey(p.color);
-      this.glows.draw(
-        ctx,
-        glowKey,
-        p.x,
-        p.y,
-        p.radius * 1.65 * vfx.glowScale,
-        0.52 * vfx.vfxAlpha,
-      );
 
-      ctx.save();
-      ctx.globalAlpha = Math.min(0.95, 0.35 + vfx.vfxAlpha * 0.78);
+      const r = p.radius * 0.75;
+      if (drawGlow) {
+        const glowKey = GlowSprites.resolveColorKey(p.color);
+        this.glows.draw(
+          ctx,
+          glowKey,
+          p.x,
+          p.y,
+          r * 1.45 * vfx.glowScale,
+          0.32 * projAlpha,
+        );
+      }
+
+      ctx.globalAlpha = projAlpha;
       if (p.kind === 'boomerang') {
+        ctx.save();
         ctx.translate(p.x, p.y);
         ctx.rotate(p.spinAngle);
         ctx.strokeStyle = '#050811';
-        ctx.lineWidth = (p.evolved ? 6 : 4.5) + 2;
+        ctx.lineWidth = (p.evolved ? 4.2 : 3.2) + 1.4;
         ctx.beginPath();
-        ctx.arc(0, 0, p.radius, -Math.PI * 0.4, Math.PI * 0.65);
+        ctx.arc(0, 0, r, -Math.PI * 0.4, Math.PI * 0.65);
         ctx.stroke();
 
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = p.evolved ? 5.2 : 3.8;
+        ctx.lineWidth = p.evolved ? 3.8 : 2.8;
         ctx.stroke();
 
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.2;
         ctx.stroke();
+        ctx.restore();
       } else {
-        // Short clean motion trail
+        // Short clamped sleek motion trail (<= 14px) so enemies & traps stay sharp underneath
+        let dx = p.x - (p.prevX - p.vx * 0.008);
+        let dy = p.y - (p.prevY - p.vy * 0.008);
+        const len = Math.hypot(dx, dy);
+        if (len > 14) {
+          const s = 14 / len;
+          dx *= s;
+          dy *= s;
+        }
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = Math.max(2, p.radius * 0.72);
+        ctx.lineWidth = Math.max(1.6, r * 0.62);
         ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.moveTo(p.prevX - p.vx * 0.011, p.prevY - p.vy * 0.011);
+        ctx.moveTo(p.x - dx, p.y - dy);
         ctx.lineTo(p.x, p.y);
         ctx.stroke();
 
-        // Compact bright core
+        // Compact crisp bright core
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
-        ctx.arc(p.x, p.y, Math.max(2.2, p.radius * 0.44), 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, Math.max(1.8, r * 0.42), 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.restore();
     }
+    ctx.restore();
   }
 
   private drawEnemies(
@@ -3290,30 +3574,27 @@ export class NeonRenderer {
     bullets: EnemyBulletEntity[],
     time: number,
   ): void {
-    const pulse = 1 + Math.sin(time * 20) * 0.12;
+    const pulse = 1 + Math.sin(time * 20) * 0.1;
     for (let i = 0; i < bullets.length; i++) {
       const b = bullets[i];
       const r = b.radius * pulse;
 
-      // Subtle danger halo
-      this.glows.draw(ctx, 'red', b.x, b.y, r * 2.1, 0.72);
-
-      // Bold dark outer rim so enemy bullets NEVER blend into neon VFX
+      // Bold dark outer rim (NO oversized blurry aura covering nearby enemies)
       ctx.fillStyle = '#050811';
       ctx.beginPath();
       ctx.arc(b.x, b.y, r + 2.6, 0, Math.PI * 2);
       ctx.fill();
 
-      // Bright red/orange lethal core
-      ctx.fillStyle = '#ff2a4b';
+      // Tight high-contrast crimson/amber core
+      ctx.fillStyle = b.homing ? '#ff9100' : '#ff2a4b';
       ctx.beginPath();
-      ctx.arc(b.x, b.y, r + 0.5, 0, Math.PI * 2);
+      ctx.arc(b.x, b.y, r + 0.4, 0, Math.PI * 2);
       ctx.fill();
 
       // Hot glowing center dot
       ctx.fillStyle = '#fff3b0';
       ctx.beginPath();
-      ctx.arc(b.x, b.y, Math.max(2.2, r * 0.48), 0, Math.PI * 2);
+      ctx.arc(b.x, b.y, Math.max(2.0, r * 0.46), 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -3362,45 +3643,64 @@ export class NeonRenderer {
     ctx: CanvasRenderingContext2D,
     texts: DamageTextEntity[],
     vfx: VfxBudgetProfile,
+    damageTextMode: DamageTextMode = 'compact',
   ): void {
-    if (texts.length === 0) return;
+    if (texts.length === 0 || damageTextMode === 'off') return;
+
+    const isCompact = damageTextMode === 'compact' || vfx.minimalOnly;
+    const maxRender = vfx.minimalOnly ? 4 : isCompact ? 8 : 14;
+
+    // Prioritize crits first (in minimal mode, only big crits)
+    const crits: DamageTextEntity[] = [];
+    const normals: DamageTextEntity[] = [];
+    for (let i = texts.length - 1; i >= 0; i--) {
+      const d = texts[i];
+      if (!d.active) continue;
+      if (d.isCrit) {
+        if (crits.length < maxRender) crits.push(d);
+      } else if (!vfx.minimalOnly) {
+        normals.push(d);
+      }
+    }
+
+    const normalQuota = Math.max(0, maxRender - crits.length);
+    const selectedNormals = normals.slice(0, normalQuota);
+    if (selectedNormals.length === 0 && crits.length === 0) return;
+
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(5, 8, 17, 0.92)';
 
-    // Cap rendered count cleanly (crit texts always prioritized)
-    const maxRender = vfx.minimalOnly ? 16 : 36;
-    let rendered = 0;
-
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = texts.length - 1; i >= 0 && rendered < maxRender; i--) {
-        const d = texts[i];
-        if (!d.active) continue;
-        // Pass 0: non-crits (under), Pass 1: crits (on top) — wait, draw non-crits first then crits on top!
-        if ((pass === 0 && d.isCrit) || (pass === 1 && !d.isCrit)) continue;
-        if (vfx.minimalOnly && !d.isCrit && d.scale <= 1.05) continue;
-
-        rendered += 1;
+    const drawList = (list: DamageTextEntity[]) => {
+      for (let i = 0; i < list.length; i++) {
+        const d = list[i];
         const progress = 1 - d.life / Math.max(0.01, d.maxLife);
         const pop =
-          progress < 0.18
-            ? 0.55 + (progress / 0.18) * 0.8
-            : progress < 0.36
-              ? 1.35 - ((progress - 0.18) / 0.18) * 0.35
+          progress < 0.16
+            ? 0.8 + (progress / 0.16) * 0.34
+            : progress < 0.34
+              ? 1.14 - ((progress - 0.16) / 0.18) * 0.14
               : 1.0;
-        const alpha = progress > 0.68 ? Math.max(0, (1 - progress) / 0.32) : 1;
-        const fontSize = Math.round((d.isCrit ? 18 : 12.5) * d.scale * pop);
+        const fadeAlpha = progress > 0.62 ? Math.max(0, (1 - progress) / 0.38) : 1;
+        const baseAlpha = isCompact ? (d.isCrit ? 0.86 : 0.68) : d.isCrit ? 0.94 : 0.82;
+        const baseFont = isCompact ? (d.isCrit ? 13.5 : 10.5) : d.isCrit ? 16 : 12;
+        const clampedScale = isCompact ? Math.min(1.16, d.scale) : d.scale;
+        const fontSize = Math.round(baseFont * clampedScale * pop);
 
-        ctx.globalAlpha = alpha;
-        ctx.font = `900 ${fontSize}px "Inter", system-ui, sans-serif`;
-        ctx.lineWidth = d.isCrit ? 4 : 3;
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'rgba(5, 8, 17, 0.95)';
+        ctx.globalAlpha = fadeAlpha * baseAlpha;
+        ctx.font = `800 ${fontSize}px "Inter", system-ui, sans-serif`;
+        ctx.lineWidth = isCompact ? 2 : d.isCrit ? 3.2 : 2.5;
         ctx.strokeText(d.text, d.x, d.y);
         ctx.fillStyle = d.color;
         ctx.fillText(d.text, d.x, d.y);
       }
-    }
+    };
+
+    // Draw non-crits underneath, crits crisp on top
+    drawList(selectedNormals);
+    drawList(crits);
 
     ctx.restore();
   }

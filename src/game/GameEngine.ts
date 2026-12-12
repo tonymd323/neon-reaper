@@ -15,8 +15,8 @@ import { SpatialHash } from './core/SpatialHash';
 import { SynthAudio } from './audio/SynthAudio';
 import { GameFeel, type HapticsLevel } from './juice/GameFeel';
 export type { HapticsLevel };
-import { NeonRenderer, type VfxMode } from './render/NeonRenderer';
-export type { VfxMode };
+import { NeonRenderer, type DamageTextMode, type VfxMode } from './render/NeonRenderer';
+export type { DamageTextMode, VfxMode };
 import { InputController } from './systems/InputController';
 import {
   computeGearStats,
@@ -124,6 +124,31 @@ export interface EngineDebugStats {
 const MAX_WEAPONS = 6;
 const MAX_PASSIVES = 6;
 const VFX_MODE_STORAGE_KEY = 'neon_reaper_vfx_mode';
+const DMG_TEXT_MODE_STORAGE_KEY = 'neon_reaper_dmg_text';
+
+function readStoredDamageTextMode(): DamageTextMode {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(DMG_TEXT_MODE_STORAGE_KEY);
+      if (saved === 'compact' || saved === 'full' || saved === 'off') {
+        return saved;
+      }
+    }
+  } catch {
+    // ignore storage errors in private mode or headless Node
+  }
+  return 'compact';
+}
+
+function writeStoredDamageTextMode(mode: DamageTextMode): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DMG_TEXT_MODE_STORAGE_KEY, mode);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readStoredVfxMode(): VfxMode {
   try {
@@ -238,6 +263,7 @@ export class GameEngine {
   private camX = 0;
   private camY = 0;
   private vfxMode: VfxMode = readStoredVfxMode();
+  private damageTextMode: DamageTextMode = readStoredDamageTextMode();
   private hasPlayerMoved = false;
   private moveDistAccum = 0;
 
@@ -311,13 +337,15 @@ export class GameEngine {
         color: '#ffffff',
         scale: 1,
         life: 0,
-        maxLife: 0.65,
+        maxLife: 0.46,
         isCrit: false,
+        value: undefined,
       }),
       (d) => {
         d.active = false;
+        d.value = undefined;
       },
-      24,
+      14,
       MAX_DAMAGE_TEXTS,
     );
 
@@ -409,6 +437,27 @@ export class GameEngine {
           ? 'minimal'
           : 'clear';
     this.setVfxMode(next);
+    return next;
+  }
+
+  public getDamageTextMode(): DamageTextMode {
+    return this.damageTextMode;
+  }
+
+  public setDamageTextMode(mode: DamageTextMode): void {
+    if (mode !== 'compact' && mode !== 'full' && mode !== 'off') return;
+    this.damageTextMode = mode;
+    writeStoredDamageTextMode(mode);
+  }
+
+  public cycleDamageTextMode(): DamageTextMode {
+    const next: DamageTextMode =
+      this.damageTextMode === 'compact'
+        ? 'full'
+        : this.damageTextMode === 'full'
+          ? 'off'
+          : 'compact';
+    this.setDamageTextMode(next);
     return next;
   }
 
@@ -957,6 +1006,7 @@ export class GameEngine {
       damageTexts: this.damageTexts,
       plasmaFields: this.weaponSystem.plasmaFieldZones,
       vfxMode: this.vfxMode,
+      damageTextMode: this.damageTextMode,
       showMoveHint: !this.hasPlayerMoved && this.elapsedSec < 6,
       joystick: this.input.getJoystickState(),
       camera: {
@@ -2734,8 +2784,8 @@ export class GameEngine {
     glow = true,
   ): void {
     if (this.particles.length >= MAX_PARTICLES) return;
-    // Skip minor hit sparks when dense so explosion & crit bursts stay crisp
-    if (this.particles.length >= 90 && size < 3.6) return;
+    // Trim minor hit sparks when particles are dense so monsters stay unobstructed
+    if (this.particles.length > 55 && size < 3.8) return;
     const pt = this.particlePool.acquire();
     pt.active = true;
     pt.x = x;
@@ -2759,8 +2809,31 @@ export class GameEngine {
     isCrit = false,
     scale = 1,
   ): void {
-    // Under dense combat, suppress minor non-crit normal numbers so CRITS & boss hits stay legible
-    if (this.damageTexts.length >= 18 && !isCrit && scale <= 1.05) {
+    if (this.damageTextMode === 'off') return;
+
+    const numericAmount = !isCrit && /^\d+$/.test(text) ? Number(text) : undefined;
+
+    // Spatial coalescing: merge nearby active non-crit numeric hits within 40px
+    if (!isCrit && numericAmount !== undefined) {
+      for (let i = this.damageTexts.length - 1; i >= 0; i--) {
+        const existing = this.damageTexts[i];
+        if (!existing.active || existing.isCrit || existing.value === undefined) continue;
+        const dx = existing.x - x;
+        const dy = existing.y - y;
+        if (dx * dx + dy * dy <= 40 * 40) {
+          existing.value += numericAmount;
+          existing.text = `${existing.value}`;
+          existing.scale = Math.min(1.22, Math.max(existing.scale, 1.12));
+          existing.life = Math.min(existing.maxLife, existing.life + 0.14);
+          existing.x = existing.x * 0.7 + x * 0.3;
+          existing.y = Math.min(existing.y, y);
+          return;
+        }
+      }
+    }
+
+    // Suppress small non-crit hits when dense so crits & boss hits stay legible
+    if (this.damageTexts.length >= 6 && !isCrit && scale <= 1.05) {
       return;
     }
     if (this.damageTexts.length >= MAX_DAMAGE_TEXTS) {
@@ -2771,16 +2844,17 @@ export class GameEngine {
     }
     const d = this.damageTextPool.acquire();
     d.active = true;
-    d.x = x + this.rng.range(-10, 10);
+    d.x = x + this.rng.range(-8, 8);
     d.y = y;
-    d.vx = this.rng.range(-22, 22);
-    d.vy = isCrit ? -88 : -62;
+    d.vx = this.rng.range(-16, 16);
+    d.vy = isCrit ? -92 : -72;
     d.text = text;
     d.color = color;
     d.scale = scale;
-    d.life = isCrit ? 0.72 : 0.56;
+    d.life = isCrit ? 0.62 : 0.46;
     d.maxLife = d.life;
     d.isCrit = isCrit;
+    d.value = numericAmount;
     this.damageTexts.push(d);
   }
 
@@ -2890,6 +2964,7 @@ export class GameEngine {
       onEnemyKilled: (enemy, weapon) => this.handleEnemyKilled(enemy, weapon),
       onBossPhaseChange: (enemy, newPhase) => this.handleBossPhaseChange(enemy, newPhase),
       triggerEmpClear: (x, y, radius, damage) => this.triggerEmpClear(x, y, radius, damage),
+      getParticleCount: () => this.particles.length,
     };
   }
 

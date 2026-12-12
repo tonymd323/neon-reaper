@@ -48,7 +48,7 @@ import {
   generateStageConfig,
   rerollStageSeed,
 } from '../game/systems/StageGenerator';
-import type { GameEngine, HapticsLevel, VfxMode } from '../game/GameEngine';
+import type { DamageTextMode, GameEngine, HapticsLevel, VfxMode } from '../game/GameEngine';
 import type {
   BiomeId,
   CharacterId,
@@ -78,6 +78,12 @@ const HAPTICS_META: Record<HapticsLevel, { short: string; label: string }> = {
   strong: { short: '📳强', label: '📳 震动:强' },
   medium: { short: '📳中', label: '📳 震动:中' },
   off: { short: '📳关', label: '📳 震动:关' },
+};
+
+const DAMAGE_TEXT_META: Record<DamageTextMode, { label: string }> = {
+  compact: { label: '🔢 伤害数字: 精简' },
+  full: { label: '🔢 伤害数字: 完整' },
+  off: { label: '🔢 伤害数字: 关闭' },
 };
 
 const BIOME_ICONS: Record<BiomeId, string> = {
@@ -2573,6 +2579,7 @@ export class UIManager {
     const snap = this.engine.getHudSnapshot();
     const vfxMode = this.getVfxMode();
     const hapticsLevel = this.getHapticsLevel();
+    const dmgTextMode = this.engine.getDamageTextMode();
 
     const weaponChips = snap.weapons
       .map(
@@ -2606,6 +2613,8 @@ export class UIManager {
             <button class="btn-ghost btn-sm" data-action="pause-mute">${this.engine.isMuted() ? '🔇 静音' : '🔊 音效'}</button>
           </div>
 
+          <button class="btn-ghost btn-sm" style="width:100%;" data-action="pause-dmg-text">${DAMAGE_TEXT_META[dmgTextMode].label}</button>
+
           <button class="btn-danger btn-sm" style="width:100%;" data-action="abandon-run">🏳 结算撤离</button>
         </div>
       </div>
@@ -2638,6 +2647,13 @@ export class UIManager {
         if (this.hudRefs) {
           this.hudRefs.muteBtn.textContent = muted ? '🔇' : '🔊';
         }
+        this.showPauseModal();
+      });
+
+    this.modalLayer
+      .querySelector('[data-action="pause-dmg-text"]')
+      ?.addEventListener('click', () => {
+        this.engine.cycleDamageTextMode();
         this.showPauseModal();
       });
 
